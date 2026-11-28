@@ -498,6 +498,8 @@ class VoiceService : Service() {
       main.removeCallbacks(sessionTimer)
       stopIdleWakeEngine()
       stopCapture()
+      stopCam(false)
+      stopScreen(false)
       stopSpeaking(); audioQ.clear()
       try { ws?.close(1000, "assistant_off") } catch (_: Exception) {}
       ws = null
@@ -630,11 +632,13 @@ class VoiceService : Service() {
     if (norm.isNotEmpty()) {
       if (norm == lastHeardNorm && (now - lastHeardAt) < 2000L) return
       if (speakingNow) {
-        val likelyEcho = (lastReplyNorm.isNotEmpty() && (norm == lastReplyNorm || ((now - lastReplyAt) < 7000L && (lastReplyNorm.contains(norm) || norm.contains(lastReplyNorm)) && norm.length > 2)))
+        val interruptLike = norm.length in 2..48 && Regex("""\b(stop|wait|hold on|ruko|bas|sun|suno|listen|hey|cancel|pause)\b""", RegexOption.IGNORE_CASE).containsMatchIn(norm)
+        val likelyEcho = !interruptLike && lastReplyNorm.isNotEmpty() && (norm == lastReplyNorm || ((now - lastReplyAt) < 5000L && (lastReplyNorm.contains(norm) || norm.contains(lastReplyNorm)) && norm.length > 2))
         if (likelyEcho) return
         if (Prefs.on(this, "f_barge_in", true)) {
           // Barge-in: user intentionally speaking over Saara.
           stopSpeaking()
+          resetSessionTimerIfActive()
           Bus.diag("voice", "Barge-in detected; listening to new command.")
         } else {
           return
@@ -1098,7 +1102,8 @@ class VoiceService : Service() {
     }
     if (running) {
       if (wakeNoPhrase) {
-        if (ready && micEnabled && !callActive) { ensureCaptureStarted(); startSession() }
+        if (!micEnabled) { micEnabled = true; Prefs.plain(this).edit().putBoolean("mic_enabled", true).apply() }
+        if (ready && !callActive) { ensureCaptureStarted(); startSession() }
         else pendingWakeNoPhrase = true
       }
       refreshBubble()
@@ -1110,6 +1115,7 @@ class VoiceService : Service() {
     }
     running = true; instance = this; Bus.running = true; Bus.assistantOn = true
     micEnabled = Prefs.plain(this).getBoolean("mic_enabled", true)
+    if (wakeNoPhrase) { micEnabled = true; Prefs.plain(this).edit().putBoolean("mic_enabled", true).apply() }
     wakePatterns = buildWakePatterns(loadWakePhrases(Prefs.plain(this)))
     localWakeUnavailable = false; localWakeWarned = false
     refreshSpeakerGuardConfig()
@@ -1341,7 +1347,7 @@ class VoiceService : Service() {
       "Ask only when information is truly missing (which of two contacts, what text to write). " +
       "Do not narrate each step; when everything is done, say one short sentence with the result. " +
       "Follow the user's command in the simplest way: never make it complicated, never lecture, find a way to get it done. " +
-      "Photos: call device_control take_photo (it presses the shutter by itself; text=front for selfie). Camera Vision: use camera_vision tool to open Camera Vision screen, list/delete enrolled faces, or set/get AppSheet webhook. For 'what do you see/who is this/read/translate this/remember this face', open Camera Vision or analyze shared photo. Face enrollment is local, explicit, consent-based; never guess identity from weak match. For invoice/bill photos, extract items/qty/rates/taxes/totals and help prepare Vyapar entry with confirmation before financial writes. For multi-staff day-book photos, extract staff-wise sold items/amounts/totals and submit to AppSheet webhook only after confirmation when configured. Calls: answer_call / end_call. " +
+      "Photos: call device_control take_photo (it presses the shutter by itself; text=front for selfie). Camera Vision: use camera_vision tool to open Camera Vision screen, list/delete enrolled faces, or set/get AppSheet webhook. For 'what do you see/who is this/read/translate this/remember this face', open Camera Vision or analyze shared photo. Face enrollment is local, explicit, consent-based; never guess identity from weak match. For invoice/bill photos, extract items/qty/rates/taxes/totals and help prepare Vyapar entry with confirmation before financial writes. For multi-staff day-book photos, extract staff-wise sold items/amounts/totals and submit to AppSheet webhook only after confirmation when configured. Web tasks: if you don't know a portal/workflow, use web_assist to fetch/search_hint/open URLs, learn and save reusable step-by-step procedures (deduped), open in Saara WebView or Chrome, collect missing user details one at a time, fill fields carefully, and pause for explicit user confirmation before final submit/order/payment. Calls: answer_call / end_call. " +
       "Notifications and scheduled-task text are private local data and are never forwarded to Gemini. " +
       "Do not store personal facts in Gemini. The app stores Learning/Rules locally on the phone. " +
       "SELF-LEARNING: before repeating a multi-step task, call recall_task to check which steps worked or failed. After solving a new task or discovering a better method, call remember_task with concise working steps. Never put contacts, messages, ledger data, URLs, or screen text into remember_task. " +

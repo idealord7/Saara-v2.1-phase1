@@ -56,6 +56,7 @@ object Tools {
 {"name":"reply_notification","description":"Reply to an incoming notification by key/sender (WhatsApp, WhatsApp Business, Telegram, SMS app notifications, etc.). Use when user asks to reply to a received message/notification. If key is unknown, provide sender/name; tool will target latest matching cached notification. Works via Notification access without opening app.","parameters":{"type":"OBJECT","properties":{"key":{"type":"STRING"},"sender":{"type":"STRING"},"text":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["text"]}},
 {"name":"send_direct_message","description":"Send a message directly without opening apps when possible. channel: sms | whatsapp | whatsapp_business | telegram. target=contact name or number. For sms sends via SMS manager. For WhatsApp/Telegram uses latest notification reply action for that sender/chat (no app open) and reports if no replyable notification exists.","parameters":{"type":"OBJECT","properties":{"channel":{"type":"STRING"},"target":{"type":"STRING"},"text":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["channel","target","text"]}},
 {"name":"fetch_url","description":"Fetch a public webpage or Google Sheet shared as 'Anyone with the link' and return its readable text.","parameters":{"type":"OBJECT","properties":{"url":{"type":"STRING"}},"required":["url"]}},
+{"name":"web_assist","description":"Web research and guided web task execution. action: fetch (url) to read page, open (url, mode=webview|chrome, title) to open site, save_procedure (title, steps, url) to store reusable steps with dedupe, list_procedures (query), search_hint (query) returns a suggested search URL. For unknown portal workflows, research first, save steps, then open in webview/chrome, collect missing user details one at a time, fill fields, and pause for explicit user confirmation before final submit/order/payment.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"mode":{"type":"STRING"},"title":{"type":"STRING"},"steps":{"type":"STRING"},"query":{"type":"STRING"}},"required":["action"]}},
 {"name":"read_saara_self_state","description":"Read Saara's real app settings/state/capabilities. Use for questions like current settings, status, wake phrases, speaker focus, rules, auto-reply toggles, models, chat/session counts. section optional: all|status|settings|permissions|rules|history|models|capabilities.","parameters":{"type":"OBJECT","properties":{"section":{"type":"STRING"}}}},
 {"name":"saara_app_control","description":"Read or control Saara app settings/rules/models/history via voice. Actions: read_settings, read_clipboard, set_session_timeout, toggle_session_timeout, read_language, set_language, list_wake_phrases, add_wake_phrase, remove_wake_phrase, toggle_only_my_voice, toggle_verify_every_input, toggle_bypass_manual_tap, toggle_ignore_media_noise, set_voice_strictness, set_voice_match_threshold, enroll_voice, clear_voice_sample, test_voice_match, list_automation_rules, add_automation_rule, edit_automation_rule, delete_automation_rule, toggle_auto_reply_master, toggle_ai_auto_reply, list_reply_rules, add_reply_rule, edit_reply_rule, delete_reply_rule, list_pre_action_rules, add_pre_action_rule, edit_pre_action_rule, delete_pre_action_rule, clear_chat_history, clear_recent_session_state, detect_supported_models, set_model_settings, save_model_settings, clean_duplicates, list_behaviors, start_behavior_recording, stop_behavior_recording, replay_behavior, delete_behavior. Destructive actions require confirmed=true.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"section":{"type":"STRING"},"value":{"type":"STRING"},"enabled":{"type":"BOOLEAN"},"seconds":{"type":"NUMBER"},"percent":{"type":"NUMBER"},"id":{"type":"NUMBER"},"name":{"type":"STRING"},"text":{"type":"STRING"},"trigger":{"type":"STRING"},"condition":{"type":"STRING"},"ruleAction":{"type":"STRING"},"cooldownMs":{"type":"NUMBER"},"apps":{"type":"STRING"},"senders":{"type":"STRING"},"blockedSenders":{"type":"STRING"},"chatType":{"type":"STRING"},"keywords":{"type":"STRING"},"quietStart":{"type":"STRING"},"quietEnd":{"type":"STRING"},"screenOffOnly":{"type":"BOOLEAN"},"mode":{"type":"STRING"},"instruction":{"type":"STRING"},"replyData":{"type":"STRING"},"vipSenders":{"type":"STRING"},"muteSenders":{"type":"STRING"},"primaryModel":{"type":"STRING"},"fallbackModels":{"type":"STRING"},"autoReplyModel":{"type":"STRING"},"visionModel":{"type":"STRING"},"complexModel":{"type":"STRING"},"autoFallback":{"type":"BOOLEAN"},"smartSelection":{"type":"BOOLEAN"},"retryCount":{"type":"NUMBER"},"retryDelayMs":{"type":"NUMBER"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}}
 ]}]""")
@@ -200,6 +201,7 @@ object Tools {
         "reply_notification" -> if (!Prefs.on(c, "f_notif", false)) off("Notification auto-reply") else SaaraNotifications.reply(a.optString("key"), a.optString("sender"), a.optString("text").trim().ifBlank { return "error: reply text is empty" })
         "send_direct_message" -> sendDirect(c, a)
         "fetch_url" -> fetchUrlText(a.optString("url"))
+        "web_assist" -> webAssist(c, a)
         "read_saara_self_state" -> SaaraSelfState.snapshot(c, a.optString("section", "all"))
         "camera_vision" -> cameraVision(c, a)
         "saara_app_control" -> saaraAppControl(c, a)
@@ -255,16 +257,79 @@ object Tools {
   private fun smsMgr(c: Context): SmsManager =
     if (Build.VERSION.SDK_INT >= 31) c.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
 
-  private fun number(c: Context, target: String): String? {
-    if (Regex("^[+0-9 ()-]{5,}$").matches(target)) return target.replace(" ", "")
+  private data class ContactCandidate(val name: String, val number: String, val score: Int, val exact: Boolean)
+
+  private fun normContactName(s: String): String {
+    var t = s.lowercase(Locale.ROOT).trim()
+    t = t.replace(Regex("[^a-z0-9\\s]"), " ")
+    t = t.replace(Regex("\\b(mr|mrs|ms|dr|sir|md|mohd|mohammad|muhammad)\\b"), " ")
+    t = t.replace(Regex("\\s+"), " ").trim()
+    return t
+  }
+  private fun phoneticKey(s: String): String {
+    var t = normContactName(s).replace(" ", "")
+    if (t.isEmpty()) return t
+    val reps = listOf(
+      "ph" to "f", "sh" to "s", "ch" to "c", "kh" to "k", "gh" to "g", "th" to "t",
+      "ee" to "i", "oo" to "u", "ou" to "u", "ow" to "o", "aa" to "a",
+      "v" to "w", "z" to "j", "y" to "i"
+    )
+    for ((a,b) in reps) t = t.replace(a,b)
+    t = t.replace(Regex("[aeiouh]+"), "")
+    t = t.replace(Regex("(.)\\1+"), "$1")
+    return t
+  }
+  private fun levenshtein(a: String, b: String): Int {
+    if (a == b) return 0; if (a.isEmpty()) return b.length; if (b.isEmpty()) return a.length
+    val dp = IntArray(b.length + 1) { it }
+    for (i in 1..a.length) {
+      var prev = dp[0]; dp[0] = i
+      for (j in 1..b.length) {
+        val tmp = dp[j]
+        val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+        dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+        prev = tmp
+      }
+    }
+    return dp[b.length]
+  }
+  private fun contactScore(query: String, name: String): Int {
+    val qn = normContactName(query); val nn = normContactName(name)
+    if (qn.isBlank() || nn.isBlank()) return 0
+    if (qn == nn) return 1000
+    if (nn == qn.replace(" ", "")) return 980
+    if (nn.startsWith(qn) || qn.startsWith(nn)) return 900
+    if (nn.contains(qn) || qn.contains(nn)) return 850
+    val qp = phoneticKey(query); val np = phoneticKey(name)
+    if (qp.isNotBlank() && qp == np) return 820
+    val dist = levenshtein(qn, nn)
+    val maxLen = maxOf(qn.length, nn.length).coerceAtLeast(1)
+    val sim = 1.0 - (dist.toDouble() / maxLen.toDouble())
+    val phoneticBonus = if (qp.isNotBlank() && np.isNotBlank() && (np.contains(qp) || qp.contains(np) || levenshtein(qp, np) <= 1)) 80 else 0
+    return (sim * 700).toInt() + phoneticBonus
+  }
+
+  private fun resolveContact(c: Context, target: String): ContactCandidate? {
+    if (Regex("^[+0-9 ()-]{5,}$").matches(target)) return ContactCandidate(target, target.replace(" ", ""), 1000, true)
     if (!has(c, Manifest.permission.READ_CONTACTS)) return null
     val ph = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
-    c.contentResolver.query(ph, arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-      "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?", arrayOf("%$target%"), null)?.use {
-      if (it.moveToFirst()) return it.getString(0)
+    val all = ArrayList<Pair<String,String>>()
+    c.contentResolver.query(ph, arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, null)?.use { cur ->
+      while (cur.moveToNext()) {
+        val name = cur.getString(0).orEmpty(); val num = cur.getString(1).orEmpty()
+        if (name.isNotBlank() || num.isNotBlank()) all.add(name to num)
+      }
     }
-    return null
+    if (all.isEmpty()) return null
+    val scored = all.map { (name, num) ->
+      val qNorm = normContactName(target); val nNorm = normContactName(name)
+      val exact = qNorm.isNotBlank() && qNorm == nNorm
+      ContactCandidate(name, num, contactScore(target, name), exact)
+    }.sortedByDescending { it.score }
+    return scored.firstOrNull()
   }
+
+  private fun number(c: Context, target: String): String? = resolveContact(c, target)?.takeIf { it.exact || it.score >= 850 }?.number
 
   private fun fmtTs(ms: Long): String = if (ms <= 0L) "unknown time" else SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(ms))
 
@@ -285,6 +350,18 @@ object Tools {
         var n = 0
         while (cur.moveToNext() && n < l) { val name = cur.getString(0).orEmpty(); val num = cur.getString(1).orEmpty(); if (name.isNotBlank() || num.isNotBlank()) { out.add("${name.ifBlank { "Unknown" }}: $num"); n++ } }
       }
+    }
+    if (out.isEmpty() && q.isNotBlank()) {
+      val fuzzy = ArrayList<ContactCandidate>()
+      c.contentResolver.query(uri, proj, null, null, null)?.use { cur ->
+        while (cur.moveToNext()) {
+          val name = cur.getString(0).orEmpty(); val num = cur.getString(1).orEmpty()
+          val s = contactScore(q, name)
+          if (s >= 650) fuzzy.add(ContactCandidate(name, num, s, s >= 1000))
+        }
+      }
+      val best = fuzzy.sortedByDescending { it.score }.take(5)
+      if (best.isNotEmpty()) return "No exact contacts found for '$q'. Closest matches:\n" + best.joinToString("\n") { "${it.name}: ${it.number} (score ${it.score})" } + "\nAsk user to confirm which one."
     }
     return if (out.isEmpty()) "No contacts found" + if (q.isNotBlank()) " for '$q'" else "" else out.joinToString("\n")
   }
@@ -367,6 +444,48 @@ object Tools {
 
   private fun syncSettingsUi() {
     try { Bus.ping() } catch (_: Exception) {}
+  }
+
+  private fun webAssist(c: Context, a: JSONObject): String {
+    val action = a.optString("action").trim().lowercase(Locale.ROOT)
+    return when (action) {
+      "fetch", "read" -> fetchUrlText(a.optString("url"))
+      "open", "open_url" -> {
+        val url = a.optString("url").trim()
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return "error: provide valid http/https URL"
+        val mode = a.optString("mode", "webview").lowercase(Locale.ROOT)
+        if (mode == "chrome") {
+          if (!canLaunch(c)) return LAUNCH_HINT
+          launch(c, Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+          return "Opened in Chrome: $url"
+        }
+        if (!canLaunch(c)) return LAUNCH_HINT
+        launch(c, Intent(c, WebViewActivity::class.java).putExtra("url", url).putExtra("title", a.optString("title")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        "Opened in Saara WebView: $url"
+      }
+      "save_procedure", "save_steps" -> {
+        val title = a.optString("title").trim().ifBlank { a.optString("url").trim() }
+        val steps = a.optString("steps").trim()
+        if (steps.isBlank()) return "error: steps required"
+        val url = a.optString("url").trim()
+        val text = "Web procedure: $title" + (if (url.isNotBlank()) " ($url)" else "") + " — " + steps.take(1800)
+        Db.get(c).factAdd("web_procedures", text, source = "web_research")
+        "Saved web procedure: ${title.take(80)}"
+      }
+      "list_procedures", "recall_procedures" -> {
+        val q = a.optString("query").trim().lowercase(Locale.ROOT)
+        val all = Db.get(c).facts().filter { it.cat.equals("web_procedures", true) || it.cat.equals("lessons_learned", true) || it.text.startsWith("Web procedure:", true) }
+        val hits = if (q.isBlank()) all.take(10) else all.filter { it.text.lowercase(Locale.ROOT).contains(q) }.take(10)
+        if (hits.isEmpty()) "No saved web procedures found" + if (q.isNotBlank()) " for '$q'" else "" else hits.joinToString("\n") { "- ${it.text.take(220)}" }
+      }
+      "search_hint" -> {
+        val q = a.optString("query").trim()
+        if (q.isBlank()) return "error: query required"
+        val url = "https://www.google.com/search?q=" + Uri.encode(q)
+        "Suggested search URL: $url (use web_assist action=open or fetch after choosing a reliable result)."
+      }
+      else -> "error: unknown web_assist action '$action'"
+    }
   }
 
   private fun cameraVision(c: Context, a: JSONObject): String {
@@ -787,20 +906,31 @@ object Tools {
       }
       "call" -> {
         val t = a.optString("target")
-        val n = number(c, t) ?: return if (has(c, Manifest.permission.READ_CONTACTS)) "contact not found: $t" else need("Contacts")
+        if (!has(c, Manifest.permission.READ_CONTACTS) && !Regex("^[+0-9 ()-]{5,}$").matches(t)) return need("Contacts")
+        val confirmed = a.optBoolean("confirmed", false)
+        val cand = resolveContact(c, t)
+        if (cand == null) return "No contacts found for '$t'. Ask the user to clarify the name or number."
+        if (!cand.exact && cand.score < 700) return "No close contact match found for '$t'. Closest match: ${cand.name} (${cand.number}). Please confirm the correct contact."
+        if (!cand.exact && !confirmed) return "Closest contact match for '$t' is ${cand.name} (${cand.number}, score ${cand.score}). Did you mean ${cand.name}? Confirm before I place the call."
         if (!canLaunch(c)) return LAUNCH_HINT
-        return if (has(c, Manifest.permission.CALL_PHONE)) { launch(c, Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(n)))); "calling $n" }
-        else { launch(c, Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(n)))); "opened dialer; phone permission not granted so the user must press call" }
+        val n = cand.number
+        return if (has(c, Manifest.permission.CALL_PHONE)) { launch(c, Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(n)))); "calling ${cand.name.ifBlank { n }}" }
+        else { launch(c, Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(n)))); "opened dialer for ${cand.name.ifBlank { n }}; phone permission not granted so the user must press call" }
       }
       "answer_call" -> return answerCall(c)
       "end_call", "reject_call" -> return endCall(c)
       "sms" -> {
         if (!has(c, Manifest.permission.SEND_SMS)) return need("SMS")
         val t = a.optString("target")
-        val n = number(c, t) ?: return if (has(c, Manifest.permission.READ_CONTACTS)) "contact not found: $t" else need("Contacts")
+        if (!has(c, Manifest.permission.READ_CONTACTS) && !Regex("^[+0-9 ()-]{5,}$").matches(t)) return need("Contacts")
+        val confirmed = a.optBoolean("confirmed", false)
+        val cand = resolveContact(c, t)
+        if (cand == null) return "No contacts found for '$t'. Ask the user to clarify the name or number."
+        if (!cand.exact && cand.score < 700) return "No close contact match found for '$t'. Closest match: ${cand.name} (${cand.number}). Please confirm the correct contact."
+        if (!cand.exact && !confirmed) return "Closest contact match for '$t' is ${cand.name} (${cand.number}). Did you mean ${cand.name}? Confirm before I send SMS."
         val sm = smsMgr(c)
-        sm.sendMultipartTextMessage(n, null, sm.divideMessage(a.optString("text")), null, null)
-        return "sms sent to $n"
+        sm.sendMultipartTextMessage(cand.number, null, sm.divideMessage(a.optString("text")), null, null)
+        return "sms sent to ${cand.name.ifBlank { cand.number }}"
       }
     }
     return "unknown action: $act"

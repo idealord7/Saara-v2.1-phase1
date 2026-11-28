@@ -311,38 +311,59 @@ class SaaraAccessibility : AccessibilityService() {
     sleep(250)
   }
 
+  private fun isPlaceholderText(n: AccessibilityNodeInfo, raw: String): Boolean {
+    val t = raw.trim()
+    if (t.isEmpty()) return false
+    try { if (Build.VERSION.SDK_INT >= 26 && n.isShowingHintText) return true } catch (_: Exception) {}
+    val hint = try { n.hintText?.toString()?.trim().orEmpty() } catch (_: Exception) { "" }
+    if (hint.isNotBlank() && t.equals(hint, true)) return true
+    val common = setOf("message", "type a message", "type a message...", "search", "search...", "type here", "write a message", "enter text", "say something", "write something", "search or type url", "search or type web address")
+    if (t.lowercase(Locale.ROOT) in common) return true
+    if (hint.isBlank() && t.length <= 40 && t.lowercase(Locale.ROOT).matches(Regex("(message|search|type.*message|write.*message|enter.*text).*"))) return true
+    return false
+  }
+
   private data class SetTextResult(val ok: Boolean, val finalValue: String)
   private fun performSetText(n: AccessibilityNodeInfo, text: String, replace: Boolean): SetTextResult {
-    val cur = try {
-      if (Build.VERSION.SDK_INT >= 26 && n.isShowingHintText) "" else (n.text?.toString() ?: "")
-    } catch (_: Exception) { n.text?.toString() ?: "" }
-    val full = if (replace || cur.isEmpty() || text.startsWith(cur)) text else cur + text
+    val rawCur = try { n.text?.toString() ?: "" } catch (_: Exception) { "" }
+    val placeholder = isPlaceholderText(n, rawCur)
+    val cur = if (placeholder) "" else rawCur
+    val wantReplace = replace || placeholder || cur.isEmpty()
+    val full = if (wantReplace) text else if (text.startsWith(cur)) text else cur + text
     var ok = try {
       n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, full)
       })
     } catch (_: Exception) { false }
-    if (ok) select(n, full.length, full.length)
-    else {
-      val replacing = full == text
-      try { select(n, if (replacing) 0 else cur.length, cur.length) } catch (_: Exception) {}
-      ok = try {
-        if (text.isEmpty()) n.performAction(AccessibilityNodeInfo.ACTION_CUT)
-        else {
+    if (ok) try { select(n, full.length, full.length) } catch (_: Exception) {}
+    if (!ok) {
+      // Fallback: focus, clear placeholder/old content when replacing, then paste intended text only.
+      try { n.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Exception) {}
+      try { n.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Exception) {}
+      sleep(120)
+      if (wantReplace) {
+        try {
+          val lenNow = try { n.text?.toString()?.length ?: rawCur.length } catch (_: Exception) { rawCur.length }
+          if (lenNow > 0) select(n, 0, lenNow)
+        } catch (_: Exception) {}
+        ok = try {
+          if (text.isEmpty()) n.performAction(AccessibilityNodeInfo.ACTION_CUT) || n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "") })
+          else {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("saara", text))
+            n.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+          }
+        } catch (_: Exception) { false }
+      } else {
+        try { select(n, cur.length, cur.length) } catch (_: Exception) {}
+        ok = try {
           (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("saara", text))
           n.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-        }
-      } catch (_: Exception) { false }
-      if (!ok && !replace && text.isNotEmpty()) {
-        try {
-          select(n, 0, (n.text?.length ?: cur.length))
-          (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("saara", full))
-          ok = n.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-        } catch (_: Exception) {}
+        } catch (_: Exception) { false }
       }
     }
+    sleep(120)
     val finalVal = try { n.text?.toString() ?: full } catch (_: Exception) { full }
-    return SetTextResult(ok, finalVal)
+    return SetTextResult(ok && (text.isEmpty() || finalVal.contains(text.take(20)) || finalVal == full), if (isPlaceholderText(n, finalVal)) "" else finalVal)
   }
 
   private fun typeAction(m: JSONObject, clear: Boolean): String {
