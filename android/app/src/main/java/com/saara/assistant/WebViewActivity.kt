@@ -19,15 +19,6 @@ class WebViewActivity : AppCompatActivity() {
     val url = intent.getStringExtra("url")?.trim().orEmpty()
     val title = intent.getStringExtra("title")?.trim().orEmpty().ifBlank { "Saara Web" }
     val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF111214.toInt()) }
-    val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), dp(8), dp(8), dp(8)) }
-    val titleTv = TextView(this).apply { text = title.take(60); setTextColor(0xFFE3E3E3.toInt()); textSize = 14f }
-    val chromeBtn = Button(this).apply { text = "Chrome"; isAllCaps = false; setOnClickListener { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web.url))) } catch (_: Exception) {} } }
-    val closeBtn = Button(this).apply { text = "Close"; isAllCaps = false; setOnClickListener { finish() } }
-    top.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-    top.addView(chromeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-    top.addView(closeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-    root.addView(top)
-
     val web = WebView(this)
     web.settings.javaScriptEnabled = true
     web.settings.domStorageEnabled = true
@@ -36,6 +27,15 @@ class WebViewActivity : AppCompatActivity() {
     web.webViewClient = WebViewClient()
     web.webChromeClient = WebChromeClient()
     web.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+
+    val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), dp(8), dp(8), dp(8)) }
+    val titleTv = TextView(this).apply { text = title.take(60); setTextColor(0xFFE3E3E3.toInt()); textSize = 14f }
+    val chromeBtn = Button(this).apply { text = "Chrome"; isAllCaps = false; setOnClickListener { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web.url ?: url))) } catch (_: Exception) {} } }
+    val closeBtn = Button(this).apply { text = "Close"; isAllCaps = false; setOnClickListener { finish() } }
+    top.addView(titleTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    top.addView(chromeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    top.addView(closeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    root.addView(top)
     root.addView(web)
 
     val hint = TextView(this).apply {
