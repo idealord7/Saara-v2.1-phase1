@@ -28,6 +28,10 @@ class MacroDroidReceiver : BroadcastReceiver() {
         Log.w(TAG, "Ignored dispatch: action_text is empty")
         return false
       }
+      if (!Prefs.plain(context).getBoolean("saara_enabled", true)) {
+        Log.i(TAG, "Ignored dispatch while Saara is OFF (standby)")
+        return false
+      }
       Log.d(TAG, "Dispatching action_text (len=${text.length}): ${text.take(120)}")
       val i = Intent(context, VoiceService::class.java)
         .putExtra(ASSISTANT_COMMAND_EXTRA, text)

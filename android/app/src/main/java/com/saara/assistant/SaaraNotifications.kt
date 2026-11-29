@@ -222,6 +222,8 @@ class SaaraNotifications : NotificationListenerService() {
 
   override fun onNotificationPosted(sbn: StatusBarNotification) {
     val ctx = applicationContext
+    // Saara OFF: keep notification listener idle to save battery.
+    if (!Prefs.plain(ctx).getBoolean("saara_enabled", true) || !Bus.assistantOn) return
     val n = sbn.notification
     val pkg = sbn.packageName
     val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
@@ -230,6 +232,7 @@ class SaaraNotifications : NotificationListenerService() {
 
     try { AiAutoReply.loadPersisted(ctx) } catch (_: Exception) {}
 
+    if (!Prefs.on(ctx, "f_notif", false)) return
     if (pkg == packageName) return
     if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) { log(ctx, "Filtered summary · $pkg · $preview"); return }
     if (n.category == Notification.CATEGORY_CALL) { log(ctx, "Filtered call notification · $pkg · $preview"); return }
@@ -238,8 +241,6 @@ class SaaraNotifications : NotificationListenerService() {
     val messagingStyle = Build.VERSION.SDK_INT >= 24 && n.extras.containsKey(Notification.EXTRA_MESSAGES)
     val hasReply = replyAction(n) != null
     if (!isWhatsApp && !messagingStyle && !hasReply && pkg !in MSG_APPS) return
-
-    if (!Prefs.on(ctx, "f_notif", false)) { log(ctx, "Filtered (Notification auto-reply off) · $pkg · $preview"); return }
     if (title.isBlank() && text.isBlank()) { log(ctx, "Filtered empty title/text · $pkg"); return }
     if (text.isBlank()) { log(ctx, "Filtered blank text · $pkg · sender=$title"); return }
 

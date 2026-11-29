@@ -471,11 +471,11 @@ class MainActivity : AppCompatActivity() {
     sw.isChecked = Prefs.on(this, key, def)
       sw.setOnCheckedChangeListener { _, v ->
         Prefs.plain(this).edit().putBoolean(key, v).apply()
+        val vs = VoiceService.instance
         if (key == "f_bubble" || key == "f_overlay") {
-          val vs = VoiceService.instance
           if (key == "f_bubble" && v) vs?.onExplicitTrigger() else vs?.refreshBubble()
         }
-        if (key == "f_calls") VoiceService.instance?.refreshCalls()
+        if (key == "f_calls" || key == "f_share" || key == "f_notif") vs?.applyFeatureGates("feature:$key")
       }
     top.addView(titles, LinearLayout.LayoutParams(0, -2, 1f)); top.addView(sw)
     c.addView(top)
@@ -1688,11 +1688,12 @@ class MainActivity : AppCompatActivity() {
     startBtn.postDelayed({ startBtn.isEnabled = true }, 900L)
     val vs = VoiceService.instance
     if (Bus.assistantOn) {
-      if (vs != null) vs.setAssistantEnabled(false) else startService(svc("STOP"))
-      return
-    }
-    if (Bus.running && vs != null) {
-      vs.setAssistantEnabled(true)
+      if (vs != null) vs.setAssistantEnabled(false) else {
+        Prefs.plain(this).edit().putBoolean("saara_enabled", false).apply()
+        Bus.assistantOn = false
+        BubbleStandbyService.start(this)
+      }
+      refresh()
       return
     }
     pendingAssistantWake = true
@@ -1706,6 +1707,8 @@ class MainActivity : AppCompatActivity() {
 
   private fun startSaara() {
     if ((Prefs.secure(this).getString("apiKey", "") ?: "").isBlank()) { toast("Paste your Gemini API key in Settings and tap Save"); select(3); return }
+    Prefs.plain(this).edit().putBoolean("saara_enabled", true).apply()
+    BubbleStandbyService.stop(this)
     val i = Intent(this, VoiceService::class.java)
     val cmd = pendingAssistantText
     if (cmd != null) i.putExtra(VoiceService.ASSISTANT_COMMAND, cmd)
@@ -1775,7 +1778,12 @@ class MainActivity : AppCompatActivity() {
   override fun onResume() {
     super.onResume(); visible = true; Bus.listen(busListener); refresh()
     SaaraNotifications.requestRebindIfPossible(this)
-    VoiceService.instance?.refreshBubble()
+    if (!Bus.assistantOn) {
+      BubbleStandbyService.start(this)
+    } else {
+      BubbleStandbyService.stop(this)
+      VoiceService.instance?.refreshBubble()
+    }
     if (curTab == 3) rebuildSettings(force = true)
     Bus.ping()
   }

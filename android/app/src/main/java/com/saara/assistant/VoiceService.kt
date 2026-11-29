@@ -435,7 +435,7 @@ class VoiceService : Service() {
   }
 
   fun refreshCalls() {
-    if (!running) return
+    if (!running || !Bus.assistantOn) { calls?.stop(); calls = null; return }
     if (!Prefs.on(this, "f_calls", true) || !has(Manifest.permission.READ_PHONE_STATE)) { calls?.stop(); calls = null; return }
     if (calls == null) calls = CallWatcher(this, ::onCallStarted, ::onCallAnswered, ::onCallEnded).also { it.start() }
   }
@@ -473,8 +473,10 @@ class VoiceService : Service() {
 
   fun setAssistantEnabled(on: Boolean) {
     if (on) {
+      Prefs.plain(this).edit().putBoolean("saara_enabled", true).apply()
       if (Bus.assistantOn && ready) { refreshBubble(); Bus.ping(); return }
       Bus.assistantOn = true
+      BubbleStandbyService.stop(this)
       retries = 0
       Bus.setStatus("Connecting…")
       noteSession(status = "connecting", lastStep = "assistant turned on", lastError = "")
@@ -482,33 +484,78 @@ class VoiceService : Service() {
       if (running) {
         if (!has(Manifest.permission.RECORD_AUDIO)) {
           Bus.assistantOn = false
+          Prefs.plain(this).edit().putBoolean("saara_enabled", false).apply()
           Bus.setStatus("Mic permission missing")
           Bus.add("system", "Microphone permission is missing. Allow Microphone in Android app permissions.", true)
           refreshBubble(); Bus.ping(); return
         }
         fg()
-        ensureCaptureStarted()
+        applyFeatureGates(reason = "assistant_on")
         connect()
       }
     } else {
-      if (!Bus.assistantOn) { refreshBubble(); Bus.ping(); return }
       Bus.assistantOn = false
-      ready = false
-      isSaraActive = false
-      main.removeCallbacks(sessionTimer)
-      stopIdleWakeEngine()
-      stopCapture()
-      stopCam(false)
-      stopScreen(false)
-      stopSpeaking(); audioQ.clear()
-      try { ws?.close(1000, "assistant_off") } catch (_: Exception) {}
-      ws = null
+      Prefs.plain(this).edit().putBoolean("saara_enabled", false).apply()
       Bus.setStatus("Off")
-      Bus.add("system", "Saara turned off. Bubble stays available — tap ON to resume.", true)
+      Bus.add("system", "Saara turned off. Only floating bubble remains active.", true)
       noteSession(status = "off", lastStep = "assistant turned off")
-      refreshNotif()
+      // Full standby: stop all background work/services, keep only bubble.
+      enterBubbleStandby()
     }
     refreshBubble(); updateOverlay(); Bus.ping()
+  }
+
+  /** Saara OFF: release all background work and keep only floating bubble. */
+  private fun enterBubbleStandby() {
+    ready = false
+    isSaraActive = false
+    pendingWakeNoPhrase = false
+    pendingCommand = null
+    main.removeCallbacks(sessionTimer)
+    main.removeCallbacks(screenAutoStop)
+    screenAuto = false; Bus.screenAuto = false
+    stopIdleWakeEngine()
+    stopCapture()
+    stopCam(false)
+    stopScreen(false)
+    stopSpeaking(); audioQ.clear()
+    try { ws?.close(1000, "assistant_off") } catch (_: Exception) {}
+    ws = null
+    calls?.stop(); calls = null; callActive = false
+    try { automationReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
+    automationReceiver = null
+    Bus.unlisten(busListener)
+    chatHead?.hide(); chatHead = null
+    overlay?.hide(); overlay = null
+    try { track?.pause(); track?.flush() } catch (_: Exception) {}
+    try { track?.release() } catch (_: Exception) {}
+    track = null
+    Bus.running = false
+    Bus.assistantOn = false
+    Bus.camOn = false; Bus.screenOn = false
+    Bus.setStatus("Off")
+    instance = null
+    // Hand off to ultra-light bubble-only service.
+    BubbleStandbyService.start(this)
+    try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+    stopSelf()
+  }
+
+  /** Saara ON: only start services for features that are actually enabled/in use. */
+  fun applyFeatureGates(reason: String = "gate") {
+    if (!running || !Bus.assistantOn) return
+    refreshCalls()
+    registerAutomationEventsIfNeeded()
+    val micWanted = micEnabled && has(Manifest.permission.RECORD_AUDIO)
+    if (micWanted) {
+      ensureCaptureStarted()
+      if (ready && !isSaraActive) maybeStartIdleWakeEngine()
+    } else {
+      stopIdleWakeEngine(); stopCapture()
+      if (micEnabled && !has(Manifest.permission.RECORD_AUDIO)) Bus.diag("mic", "Mic permission missing; mic features stay off.")
+    }
+    if (!Prefs.on(this, "f_share", true)) { stopCam(false); stopScreen(false) }
+    refreshNotif(); Bus.ping(); Bus.diag("gate", "Applied feature gates ($reason).")
   }
 
   fun refreshBubbleCustomization() { chatHead?.applyCustomization() }
@@ -957,6 +1004,7 @@ class VoiceService : Service() {
       audioRecord = rec
       rec.startRecording()
       captureRunning = true
+      fg()
       refreshNotif()
       refreshSpeakerGuardConfig()
       if (UserVoiceProfile.onlyUserVoiceEnabled(this)) { speakerGuard.ensureStarted(); speakerGuard.markStarted(); speakerGuard.reset() }
@@ -1040,6 +1088,7 @@ class VoiceService : Service() {
     try { audioRecord?.release() } catch (_: Exception) {}
     audioRecord = null
     captureThread = null
+    if (running && Bus.assistantOn) fg()
     refreshNotif()
   }
 
@@ -1074,10 +1123,12 @@ class VoiceService : Service() {
     try {
       if (Build.VERSION.SDK_INT >= 30) {
         var t = 0
-        if (has(Manifest.permission.RECORD_AUDIO)) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (captureRunning && micEnabled && has(Manifest.permission.RECORD_AUDIO)) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         if (Bus.camOn && has(Manifest.permission.CAMERA)) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
         if (Bus.screenOn) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        if (t == 0) { Bus.add("system", "Microphone permission is missing, so Saara cannot listen in the background.", true); stopSelf(); return }
+        if (t == 0 && Build.VERSION.SDK_INT >= 34) t = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        if (t == 0) t = if (has(Manifest.permission.RECORD_AUDIO)) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        if (t == 0) { Bus.add("system", "No foreground service type available.", true); stopSelf(); return }
         startForeground(1, notif(), t)
       } else startForeground(1, notif())
     } catch (e: Exception) { Bus.add("system", "Foreground service: ${e.message}", true) }
@@ -1091,11 +1142,12 @@ class VoiceService : Service() {
     val explicitTrigger = wakeNoPhrase || cmd != null
     if (i?.action != "STOP") bubbleDismissedByUser = false
     when (i?.action) {
-      "STOP" -> { closeSession(reason = "service_stop", announce = false); stopSelf(); return START_NOT_STICKY }
-      ACTION_WAKE -> { if (running && ready && micEnabled && !callActive) { ensureCaptureStarted(); startSession(); Bus.diag("wake", "Woke up from device button.") }; if (!running) { /* fall through to start then wake */ } else { refreshBubble(); return START_STICKY } }
-      "CAM_START", "CAM_STOP", "SCREEN_START", "SCREEN_CAPTURE", "SCREEN_STOP" -> { if (!running) { stopSelf(); return START_NOT_STICKY }; share(i!!); return START_STICKY }
+      "STOP" -> { closeSession(reason = "service_stop", announce = false); Bus.assistantOn = false; Prefs.plain(this).edit().putBoolean("saara_enabled", false).apply(); enterBubbleStandby(); return START_NOT_STICKY }
+      ACTION_WAKE -> { if (running && !Bus.assistantOn) { setAssistantEnabled(true); return START_STICKY }; if (running && ready && micEnabled && !callActive) { ensureCaptureStarted(); startSession(); Bus.diag("wake", "Woke up from device button.") }; if (!running) { /* fall through to start then wake */ } else { refreshBubble(); return START_STICKY } }
+      "CAM_START", "CAM_STOP", "SCREEN_START", "SCREEN_CAPTURE", "SCREEN_STOP" -> { if (!running || !Bus.assistantOn) { stopSelf(); return START_NOT_STICKY }; share(i!!); return START_STICKY }
     }
     if (cmd != null) {
+      if (running && !Bus.assistantOn) { pendingCommand = cmd; setAssistantEnabled(true); return START_STICKY }
       if (ready) {
         startSession(); processUtterance(cmd)
       } else pendingCommand = cmd
@@ -1113,6 +1165,21 @@ class VoiceService : Service() {
       Bus.add("system", "Microphone permission is missing. Allow Microphone in Android app permissions.", true)
       stopSelf(); return START_NOT_STICKY
     }
+    val enabledPref = Prefs.plain(this).getBoolean("saara_enabled", true)
+    if (!enabledPref && !explicitTrigger) {
+      Bus.assistantOn = false; Bus.running = false; Bus.setStatus("Off")
+      try {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("saara", "Saara", NotificationManager.IMPORTANCE_LOW))
+        val n = Notification.Builder(this, "saara").setContentTitle("Saara · off").setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
+        if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(1, n)
+      } catch (_: Exception) {}
+      BubbleStandbyService.start(this)
+      stopSelf()
+      return START_NOT_STICKY
+    }
+    Prefs.plain(this).edit().putBoolean("saara_enabled", true).apply()
+    BubbleStandbyService.stop(this)
     running = true; instance = this; Bus.running = true; Bus.assistantOn = true
     micEnabled = Prefs.plain(this).getBoolean("mic_enabled", true)
     if (wakeNoPhrase) { micEnabled = true; Prefs.plain(this).edit().putBoolean("mic_enabled", true).apply() }
@@ -1136,16 +1203,24 @@ class VoiceService : Service() {
         try { track?.write(b, 0, b.size) } catch (_: Exception) {}
       }
     }.apply { name = "saara-playback"; isDaemon = true; start() }
-    refreshBubble(); Bus.listen(busListener); Bus.diag("conn", "Connecting…"); refreshCalls(); registerAutomationEvents(); connect()
-    if (wakeNoPhrase) pendingCommand = pendingCommand ?: "" // marker handled in setupComplete via flag
+    refreshBubble(); Bus.listen(busListener); Bus.diag("conn", "Connecting…")
+    registerAutomationEventsIfNeeded(); refreshCalls(); connect()
     if (wakeNoPhrase) pendingWakeNoPhrase = true
     return START_STICKY
+  }
+
+  private fun registerAutomationEventsIfNeeded() {
+    if (!running || !Bus.assistantOn) { unregisterAutomationEvents(); return }
+    val hasRules = try { Db.get(this).autoRules().any { it.enabled } } catch (_: Exception) { false }
+    if (!hasRules) { unregisterAutomationEvents(); return }
+    registerAutomationEvents()
   }
 
   private fun registerAutomationEvents() {
     if (automationReceiver != null) return
     val r = object : android.content.BroadcastReceiver() {
       override fun onReceive(c: android.content.Context, i: Intent?) {
+        if (!Bus.assistantOn) return
         when (i?.action) {
           Intent.ACTION_SCREEN_ON -> Automation.onEvent(applicationContext, "screen_on")
           Intent.ACTION_SCREEN_OFF -> Automation.onEvent(applicationContext, "screen_off")
@@ -1159,6 +1234,11 @@ class VoiceService : Service() {
       addAction(Intent.ACTION_BATTERY_CHANGED)
     }
     try { registerReceiver(r, f); automationReceiver = r } catch (_: Exception) {}
+  }
+
+  private fun unregisterAutomationEvents() {
+    try { automationReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
+    automationReceiver = null
   }
 
   fun bubbleAnchor(): Overlay.Anchor? {
@@ -1221,6 +1301,7 @@ class VoiceService : Service() {
   private fun tellModel(t: String) { if (ready) ws?.send(JSONObject().put("realtimeInput", JSONObject().put("text", t)).toString()) }
 
   private fun startCam(front: Boolean) {
+    if (!Bus.assistantOn || !Prefs.on(this, "f_share", true)) { Bus.add("system", "Camera sharing is disabled while Saara is off or Camera/screen sharing is off.", true); return }
     if (!has(Manifest.permission.CAMERA)) { Bus.add("system", "Camera permission missing. Allow it in the Saara app.", true); return }
     val was = Bus.camOn; Bus.camOn = true; fg()
     val c = cam ?: CamShare(this, { sendFrame(it) }, { m -> Bus.add("system", m, true); main.post { stopCam(false) } }).also { cam = it }
@@ -1235,6 +1316,7 @@ class VoiceService : Service() {
     Bus.ping()
   }
   private fun startScreen(code: Int, data: Intent?, auto: Boolean) {
+    if (!Bus.assistantOn || !Prefs.on(this, "f_share", true)) { Bus.add("system", "Screen sharing is disabled while Saara is off or Camera/screen sharing is off.", true); return }
     if (data == null || code == 0) { Bus.add("system", "Screen sharing was not allowed.", true); return }
     main.removeCallbacks(screenAutoStop); screenAuto = auto; Bus.screenAuto = auto; Bus.screenOn = true; fg()
     val s = screen ?: ScreenShare(this, { sendFrame(it) }, { main.post { stopScreen(true) } }).also { screen = it }

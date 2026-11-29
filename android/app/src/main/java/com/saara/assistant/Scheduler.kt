@@ -92,5 +92,14 @@ class TaskReceiver : BroadcastReceiver() {
 }
 
 class BootReceiver : BroadcastReceiver() {
-  override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_BOOT_COMPLETED) Scheduler.rescheduleAll(c) }
+  override fun onReceive(c: Context, i: Intent) {
+    if (i.action != Intent.ACTION_BOOT_COMPLETED) return
+    Scheduler.rescheduleAll(c)
+    val enabled = Prefs.plain(c).getBoolean("saara_enabled", true)
+    if (!enabled) {
+      // Saara OFF: restore only floating bubble standby, no heavy services.
+      BubbleStandbyService.start(c)
+    }
+    // If enabled, do not auto-start heavy VoiceService on boot; user/app can start it explicitly.
+  }
 }

@@ -27,6 +27,8 @@ class MediaButtonReceiver : BroadcastReceiver() {
   }
 
   private fun wake(context: Context) {
+    // Respect Saara OFF standby: do not start background services when disabled.
+    if (!Prefs.plain(context).getBoolean("saara_enabled", true)) return
     try {
       val i = Intent(context, VoiceService::class.java)
         .setAction(VoiceService.ACTION_WAKE)
