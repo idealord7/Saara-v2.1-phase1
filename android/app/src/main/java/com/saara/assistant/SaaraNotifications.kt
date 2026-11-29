@@ -222,8 +222,9 @@ class SaaraNotifications : NotificationListenerService() {
 
   override fun onNotificationPosted(sbn: StatusBarNotification) {
     val ctx = applicationContext
-    // Saara OFF: keep notification listener idle to save battery.
+    // Saara OFF / power-gated: keep notification listener idle to save battery.
     if (!Prefs.plain(ctx).getBoolean("saara_enabled", true) || !Bus.assistantOn) return
+    if (!Power.allows(ctx, Power.Cap.NOTIFICATIONS)) return
     val n = sbn.notification
     val pkg = sbn.packageName
     val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()

@@ -45,6 +45,7 @@ object SaaraSelfState {
     return buildString {
       append("SAARA SELF-STATE (real app state; private/local):\n")
       append("- Running: ${st.optBoolean("running")} · ready=${st.optBoolean("geminiReady")} · mic=${st.optString("mic")} · activeSession=${st.optBoolean("activeSession")}\n")
+      append("- Power: ${se.optString("powerMode")} · ${se.optString("powerStatus")}\n")
       append("- Services: notifListener=${st.optBoolean("notificationListenerConnected")} notifAccess=${st.optBoolean("notificationAccessEnabled")} a11y=${st.optBoolean("accessibilityEnabled")} overlay=${st.optBoolean("overlayPermission")} batteryOptIgnored=${st.optBoolean("batteryOptimizationIgnored")}\n")
       append("- Sharing: cam=${st.optBoolean("cameraSharing")} screen=${st.optBoolean("screenSharing")} autoScreenStop=${st.optBoolean("screenAutoStop")}\n")
       append("- Session timeout: ${if (se.optBoolean("sessionTimeoutEnabled")) se.optInt("sessionTimeoutSec").toString() + "s" else "OFF"} · language=${se.optString("language")}\n")
@@ -81,6 +82,8 @@ object SaaraSelfState {
 
   private fun settings(c: Context): JSONObject = JSONObject().apply {
     val p = Prefs.plain(c)
+    put("powerMode", Power.mode(c).key)
+    put("powerStatus", Power.status(c))
     put("sessionTimeoutSec", p.getInt(VoiceService.PREF_SESSION_TIMEOUT_SEC, VoiceService.DEFAULT_SESSION_TIMEOUT_SEC).coerceIn(0, 999))
     put("sessionTimeoutEnabled", p.getBoolean(VoiceService.PREF_SESSION_TIMEOUT_ENABLED, true))
     put("language", p.getString("lang", "auto") ?: "auto")
@@ -188,8 +191,10 @@ object SaaraSelfState {
     put("canManageWakePhrases", true)
     put("canManageRules", true)
     put("canManageModels", true)
+    put("canControlPowerMode", true)
+    put("canLeaseServicesOnDemand", true)
     put("canClearHistoryWithConfirmation", true)
-    put("notes", "Destructive actions require confirmation. Auto-reply isolation preserves no personal memory leakage.")
+    put("notes", "Destructive actions require confirmation. Auto-reply isolation preserves no personal memory leakage. Power leases auto-expire for safety.")
   }
 
   // ---------- Actions (used by Tools/Voice) ----------

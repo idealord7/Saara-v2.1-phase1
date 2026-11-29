@@ -82,6 +82,10 @@ class VoiceService : Service() {
   @Volatile var muted = false
   @Volatile var isSaraActive = false
   @Volatile private var micEnabled = true
+  private var micPowerLease = false
+  private var wakePowerLease = false
+  private var camPowerLease = false
+  private var screenPowerLease = false
   @Volatile private var captureRunning = false
   private var retries = 0
   @Volatile private var liveModelIndex = 0
@@ -324,6 +328,9 @@ class VoiceService : Service() {
       micEnabled = !micEnabled
       Prefs.plain(this).edit().putBoolean("mic_enabled", micEnabled).apply()
       if (micEnabled) {
+        if (!micPowerLease) { Power.acquire(Power.Cap.MIC, "user_toggle"); micPowerLease = true }
+        if (!wakePowerLease) { Power.acquire(Power.Cap.WAKE, "user_toggle"); wakePowerLease = true }
+        ensureWsForTask("mic_on")
         bubbleDismissedByUser = false
         markManualVoiceBypass("mic_toggle")
         Bus.diag("mic", "Microphone ON. Listening now.")
@@ -339,6 +346,9 @@ class VoiceService : Service() {
         // Mute/unmute must not close session; keep session context continuous.
         pauseSession(announce = false)
         stopCapture()
+        if (micPowerLease) { Power.release(Power.Cap.MIC); micPowerLease = false }
+        if (wakePowerLease) { Power.release(Power.Cap.WAKE); wakePowerLease = false }
+        applyFeatureGates("mic_off")
         Bus.diag("mic", "Microphone muted. Session context preserved.")
       }
       refreshNotif(); Bus.ping()
@@ -410,6 +420,7 @@ class VoiceService : Service() {
     noteSession(status = "timeout_paused", pending = lastTaskNote.ifBlank { "Resume previous conversation on next wake." })
     Bus.diag("session", "Listening paused after timeout. Say a wake phrase to continue the same session.")
     maybeStartIdleWakeEngine()
+    releaseWsIfIdle("session_timeout")
   }
 
   fun suspendWakeForEnrollment() {
@@ -436,7 +447,7 @@ class VoiceService : Service() {
 
   fun refreshCalls() {
     if (!running || !Bus.assistantOn) { calls?.stop(); calls = null; return }
-    if (!Prefs.on(this, "f_calls", true) || !has(Manifest.permission.READ_PHONE_STATE)) { calls?.stop(); calls = null; return }
+    if (!Prefs.on(this, "f_calls", true) || !has(Manifest.permission.READ_PHONE_STATE) || !Power.allows(this, Power.Cap.CALLS)) { calls?.stop(); calls = null; return }
     if (calls == null) calls = CallWatcher(this, ::onCallStarted, ::onCallAnswered, ::onCallEnded).also { it.start() }
   }
 
@@ -466,6 +477,7 @@ class VoiceService : Service() {
   fun onExplicitTrigger() {
     bubbleDismissedByUser = false
     markManualVoiceBypass("bubble_tap")
+    ensureWsForTask("explicit_trigger")
     refreshBubble()
   }
 
@@ -530,6 +542,8 @@ class VoiceService : Service() {
     try { track?.pause(); track?.flush() } catch (_: Exception) {}
     try { track?.release() } catch (_: Exception) {}
     track = null
+    micPowerLease = false; wakePowerLease = false
+    Power.clearLeases()
     Bus.running = false
     Bus.assistantOn = false
     Bus.camOn = false; Bus.screenOn = false
@@ -541,21 +555,51 @@ class VoiceService : Service() {
     stopSelf()
   }
 
+  private fun shouldKeepWs(): Boolean {
+    if (!running || !Bus.assistantOn) return false
+    if (Power.allowsByDefault(this, Power.Cap.WS)) return true
+    if (Power.leased(Power.Cap.WS)) return true
+    // LOW mode: keep WS only while actively handling a user session/task.
+    return isSaraActive || pendingCommand != null || pendingWakeNoPhrase
+  }
+
+  fun ensureWsForTask(reason: String = "task") {
+    if (!running || !Bus.assistantOn) return
+    if (!Power.leased(Power.Cap.WS)) Power.acquire(Power.Cap.WS, reason)
+    if (!ready) connect()
+  }
+
+  fun releaseWsIfIdle(reason: String = "idle") {
+    if (!running || !Bus.assistantOn) return
+    if (Power.allowsByDefault(this, Power.Cap.WS)) return
+    if (isSaraActive || pendingCommand != null || pendingWakeNoPhrase) return
+    Power.release(Power.Cap.WS)
+    try { ws?.close(1000, "low_power_idle") } catch (_: Exception) {}
+    ws = null; ready = false
+    Bus.setStatus("On (low power idle)")
+    Bus.diag("power", "WS released ($reason)")
+  }
+
   /** Saara ON: only start services for features that are actually enabled/in use. */
   fun applyFeatureGates(reason: String = "gate") {
     if (!running || !Bus.assistantOn) return
     refreshCalls()
     registerAutomationEventsIfNeeded()
-    val micWanted = micEnabled && has(Manifest.permission.RECORD_AUDIO)
+    val pm = Power.mode(this)
+    val micWanted = micEnabled && has(Manifest.permission.RECORD_AUDIO) && Power.allows(this, Power.Cap.MIC)
     if (micWanted) {
       ensureCaptureStarted()
-      if (ready && !isSaraActive) maybeStartIdleWakeEngine()
+      if (ready && !isSaraActive && Power.allows(this, Power.Cap.WAKE)) maybeStartIdleWakeEngine()
+      else if (!Power.allows(this, Power.Cap.WAKE)) stopIdleWakeEngine()
     } else {
       stopIdleWakeEngine(); stopCapture()
+      if (micEnabled && has(Manifest.permission.RECORD_AUDIO) && !Power.allows(this, Power.Cap.MIC)) Bus.diag("power", "Mic held off by ${pm.label} power mode (on-demand only).")
       if (micEnabled && !has(Manifest.permission.RECORD_AUDIO)) Bus.diag("mic", "Mic permission missing; mic features stay off.")
     }
     if (!Prefs.on(this, "f_share", true)) { stopCam(false); stopScreen(false) }
-    refreshNotif(); Bus.ping(); Bus.diag("gate", "Applied feature gates ($reason).")
+    if (!Power.allows(this, Power.Cap.CAMERA)) stopCam(false)
+    if (!Power.allows(this, Power.Cap.SCREEN)) stopScreen(false)
+    refreshNotif(); Bus.ping(); Bus.diag("gate", "Applied feature gates ($reason, power=${pm.key}).")
   }
 
   fun refreshBubbleCustomization() { chatHead?.applyCustomization() }
@@ -637,7 +681,7 @@ class VoiceService : Service() {
     } catch (_: Exception) { Bus.add("system", "Could not open screen sharing prompt.", true) }
   }
 
-  fun sendText(t: String) { startSession(); processUtterance(t) }
+  fun sendText(t: String) { ensureWsForTask("text"); startSession(); processUtterance(t) }
 
   fun runScheduled(text: String): Boolean {
     val now = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault()).format(Date())
@@ -977,6 +1021,7 @@ class VoiceService : Service() {
   // ---------- Continuous AudioRecord capture (hardware on, software gated) ----------
   private fun ensureCaptureStarted() {
     if (!running || !ready || !micEnabled || callActive || enrolling || captureRunning) return
+    if (!Power.allows(this, Power.Cap.MIC)) return
     if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       Bus.add("system", "Microphone permission is missing. Allow Microphone in Android app permissions.", true)
       return
@@ -1204,13 +1249,14 @@ class VoiceService : Service() {
       }
     }.apply { name = "saara-playback"; isDaemon = true; start() }
     refreshBubble(); Bus.listen(busListener); Bus.diag("conn", "Connecting…")
-    registerAutomationEventsIfNeeded(); refreshCalls(); connect()
+    registerAutomationEventsIfNeeded(); refreshCalls()
+    ensureWsForTask("start")
     if (wakeNoPhrase) pendingWakeNoPhrase = true
     return START_STICKY
   }
 
   private fun registerAutomationEventsIfNeeded() {
-    if (!running || !Bus.assistantOn) { unregisterAutomationEvents(); return }
+    if (!running || !Bus.assistantOn || !Power.allows(this, Power.Cap.AUTOMATION)) { unregisterAutomationEvents(); return }
     val hasRules = try { Db.get(this).autoRules().any { it.enabled } } catch (_: Exception) { false }
     if (!hasRules) { unregisterAutomationEvents(); return }
     registerAutomationEvents()
@@ -1302,7 +1348,8 @@ class VoiceService : Service() {
 
   private fun startCam(front: Boolean) {
     if (!Bus.assistantOn || !Prefs.on(this, "f_share", true)) { Bus.add("system", "Camera sharing is disabled while Saara is off or Camera/screen sharing is off.", true); return }
-    if (!has(Manifest.permission.CAMERA)) { Bus.add("system", "Camera permission missing. Allow it in the Saara app.", true); return }
+    if (!Power.allows(this, Power.Cap.CAMERA)) { Power.acquire(Power.Cap.CAMERA, "cam_task"); camPowerLease = true }
+    if (!has(Manifest.permission.CAMERA)) { Bus.add("system", "Camera permission missing. Allow it in the Saara app.", true); if (camPowerLease) { Power.release(Power.Cap.CAMERA); camPowerLease = false }; return }
     val was = Bus.camOn; Bus.camOn = true; fg()
     val c = cam ?: CamShare(this, { sendFrame(it) }, { m -> Bus.add("system", m, true); main.post { stopCam(false) } }).also { cam = it }
     val err = c.start(front)
@@ -1312,12 +1359,14 @@ class VoiceService : Service() {
   }
   private fun stopCam(say: Boolean) {
     cam?.stop(); cam = null
+    if (camPowerLease) { Power.release(Power.Cap.CAMERA); camPowerLease = false }
     if (Bus.camOn) { Bus.camOn = false; fg(); if (say) { Bus.add("system", "Done: Camera sharing stopped", true); tellModel("[System] Camera sharing stopped. Do not reply.") } }
     Bus.ping()
   }
   private fun startScreen(code: Int, data: Intent?, auto: Boolean) {
     if (!Bus.assistantOn || !Prefs.on(this, "f_share", true)) { Bus.add("system", "Screen sharing is disabled while Saara is off or Camera/screen sharing is off.", true); return }
-    if (data == null || code == 0) { Bus.add("system", "Screen sharing was not allowed.", true); return }
+    if (!Power.allows(this, Power.Cap.SCREEN)) { Power.acquire(Power.Cap.SCREEN, "screen_task"); screenPowerLease = true }
+    if (data == null || code == 0) { Bus.add("system", "Screen sharing was not allowed.", true); if (screenPowerLease) { Power.release(Power.Cap.SCREEN); screenPowerLease = false }; return }
     main.removeCallbacks(screenAutoStop); screenAuto = auto; Bus.screenAuto = auto; Bus.screenOn = true; fg()
     val s = screen ?: ScreenShare(this, { sendFrame(it) }, { main.post { stopScreen(true) } }).also { screen = it }
     val err = s.start(code, data)
@@ -1329,6 +1378,7 @@ class VoiceService : Service() {
   }
   private fun stopScreen(say: Boolean) {
     main.removeCallbacks(screenAutoStop); screenAuto = false; Bus.screenAuto = false; screen?.stop(); screen = null
+    if (screenPowerLease) { Power.release(Power.Cap.SCREEN); screenPowerLease = false }
     if (Bus.screenOn) { Bus.screenOn = false; fg(); if (say) { Bus.add("system", "Done: Screen sharing stopped", true); tellModel("[System] Screen sharing stopped. Do not reply.") } }
     Bus.ping()
   }
@@ -1380,6 +1430,7 @@ class VoiceService : Service() {
     noteSession(status = if (transient) "reconnecting" else "disconnected", lastError = msg.take(240), pending = lastTaskNote.ifBlank { "Resume recent conversation when reconnected." })
     Bus.diag("conn", if (transient && (retryEnabled || autoSwitch)) "$msg — retrying with model fallback." else msg)
     stopSpeaking(); audioQ.clear()
+    if (!shouldKeepWs()) { releaseWsIfIdle("disconnect_idle"); return }
     if (transient && autoSwitch && liveCandidates.isNotEmpty() && liveModelIndex < liveCandidates.lastIndex) {
       val failed = liveModel
       liveModelIndex++
@@ -1627,6 +1678,8 @@ class VoiceService : Service() {
     ws?.close(1000, null)
     try { track?.release() } catch (_: Exception) {}
     chatHead?.hide(); chatHead = null; overlay?.hide()
+    micPowerLease = false; wakePowerLease = false; camPowerLease = false; screenPowerLease = false
+    Power.clearLeases()
     try { Db.get(this).sessionStateClear(keepSessionId = true) } catch (_: Exception) {}
     lastTaskNote = ""; pendingCommand = null; pendingWakeNoPhrase = false
     instance = null; Bus.running = false; Bus.assistantOn = false

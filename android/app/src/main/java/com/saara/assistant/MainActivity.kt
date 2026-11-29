@@ -507,6 +507,42 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---- VOICE & WAKE ----
+    addCategory("Power & Battery", "Power & Battery", "Control background activity and battery usage with Low, Medium, or High power modes.", listOf(
+      arrayOf("power usage battery low medium high mode background service drain", "power", "battery", "low", "medium", "high") to { r ->
+        val pc = card(r)
+        pc.addView(tv("Power Usage", 16f, bold = true))
+        pc.addView(tv("Low = minimum battery (services on-demand). Medium = core services active. High = performance-critical services active.", 12f, SUB))
+        val status = tv("", 12f, SUB)
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+        fun paint() {
+          val cur = Power.mode(this)
+          status.text = Power.status(this)
+          for (i in 0 until row.childCount) {
+            val v = row.getChildAt(i) as? TextView ?: continue
+            val tag = v.tag as? String ?: continue
+            val sel = tag == cur.key
+            v.background = bg(if (sel) ACC2 else SURF2, 18)
+            v.setTextColor(if (sel) Color.WHITE else TXT)
+          }
+        }
+        listOf(Power.Mode.LOW, Power.Mode.MEDIUM, Power.Mode.HIGH).forEach { m ->
+          val b = chip(m.label) {
+            Power.setMode(this, m)
+            VoiceService.instance?.applyFeatureGates("power_mode:${m.key}")
+            toast("Power mode: ${m.label}")
+            paint(); Bus.ping()
+          }
+          b.tag = m.key
+          val lp = LinearLayout.LayoutParams(0, -2, 1f); lp.rightMargin = dp(8)
+          row.addView(b, lp)
+        }
+        (row.getChildAt(row.childCount - 1)?.layoutParams as? LinearLayout.LayoutParams)?.rightMargin = 0
+        pc.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(8) })
+        pc.addView(status)
+        addSettingsUpdater { paint() }
+      }
+    ))
+
     addCategory("Voice & Wake", "Voice & Wake", "Wake phrases, speaker focus, language, barge-in, and confirmations.", listOf(
       arrayOf("wake phrase session timeout listen activation follow-up commands hey saara okay saara", "wake", "phrase", "session", "timeout") to { r ->
         val cw = card(r)
