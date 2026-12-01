@@ -49,8 +49,13 @@ class CallWatcher(
   private var tts: TextToSpeech? = null
   @Volatile private var ttsReady = false
   private var recognizer: SpeechRecognizer? = null
-  private var timeout: Runnable? = null
+  private var listenDeadline: Runnable? = null
+  private var listenRetry: Runnable? = null
+  @Volatile private var listenUntil = 0L
+  @Volatile private var listeningWanted = false
   private var speakerForced = false
+  private val LISTEN_WINDOW_MS = 55_000L
+  private val LISTEN_RETRY_MS = 450L
 
   private val phoneReceiver = object : BroadcastReceiver() {
     override fun onReceive(c: Context?, i: Intent?) {
@@ -98,6 +103,8 @@ class CallWatcher(
     running = false
     ringing = false
     answered = false
+    listeningWanted = false
+    listenUntil = 0L
     number = ""
     main.removeCallbacksAndMessages(null)
     stopListening()
@@ -144,6 +151,7 @@ class CallWatcher(
       }
       TelephonyManager.CALL_STATE_OFFHOOK -> if (ringing && !answered) {
         answered = true
+        listeningWanted = false
         stopListening()
         stopTts()
         onCallAnswered()
@@ -153,6 +161,7 @@ class CallWatcher(
         val wasMissed = ringing && !answered
         ringing = false
         answered = false
+        listeningWanted = false
         val n = number
         number = ""
         stopListening()
@@ -169,7 +178,9 @@ class CallWatcher(
     val caller = callerLabel()
     onCallStarted(caller)
     val who = if (caller.isBlank()) "an unknown number" else caller
-    speak("Incoming call from $who. Say answer or reject.", thenListen = true)
+    listeningWanted = true
+    listenUntil = System.currentTimeMillis() + LISTEN_WINDOW_MS
+    speak("Incoming call from $who. Say answer, reject, or reject and send message.", thenListen = true)
     Bus.ping()
   }
 
@@ -234,10 +245,23 @@ class CallWatcher(
     try { tts?.stop() } catch (_: Exception) {}
   }
 
+  private fun shouldKeepListening(): Boolean =
+    running && ringing && !answered && listeningWanted && System.currentTimeMillis() < listenUntil
+
+  private fun scheduleListenRetry(delayMs: Long = LISTEN_RETRY_MS) {
+    if (!shouldKeepListening()) return
+    listenRetry?.let { main.removeCallbacks(it) }
+    val r = Runnable {
+      if (shouldKeepListening()) startListening()
+    }
+    listenRetry = r
+    main.postDelayed(r, delayMs)
+  }
+
   private fun startListening() {
-    if (!running || !ringing || answered || recognizer != null) return
-    if (!SpeechRecognizer.isRecognitionAvailable(ctx)) return
-    val r = try { SpeechRecognizer.createSpeechRecognizer(ctx) } catch (_: Exception) { return }
+    if (!shouldKeepListening() || recognizer != null) return
+    if (!SpeechRecognizer.isRecognitionAvailable(ctx)) { scheduleListenRetry(1000); return }
+    val r = try { SpeechRecognizer.createSpeechRecognizer(ctx) } catch (_: Exception) { scheduleListenRetry(1000); return }
     recognizer = r
     r.setRecognitionListener(object : RecognitionListener {
       override fun onReadyForSpeech(params: Bundle?) {}
@@ -246,8 +270,21 @@ class CallWatcher(
       override fun onBufferReceived(buffer: ByteArray?) {}
       override fun onEndOfSpeech() {}
       override fun onEvent(eventType: Int, params: Bundle?) {}
-      override fun onError(error: Int) { finishListening() }
-      override fun onResults(results: Bundle?) { inspect(results) }
+      override fun onError(error: Int) {
+        finishListening(recognizerRef = r)
+        when (error) {
+          SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+          SpeechRecognizer.ERROR_CLIENT -> {
+            if (shouldKeepListening()) scheduleListenRetry(700)
+          }
+          else -> if (shouldKeepListening()) scheduleListenRetry(LISTEN_RETRY_MS)
+        }
+      }
+      override fun onResults(results: Bundle?) {
+        val handled = inspect(results)
+        finishListening(recognizerRef = r)
+        if (!handled && shouldKeepListening()) scheduleListenRetry(LISTEN_RETRY_MS)
+      }
       override fun onPartialResults(partialResults: Bundle?) { inspect(partialResults) }
     })
     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -256,43 +293,66 @@ class CallWatcher(
       putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
       putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
-      putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
     }
-    try { r.startListening(intent) } catch (_: Exception) { finishListening(); return }
-    timeout?.let { main.removeCallbacks(it) }
-    timeout = Runnable {
-      finishListening()
-      if (ringing && !answered) Bus.add("system", "No answer command heard. The call is still ringing.", true)
-    }.also { main.postDelayed(it, 9000L) }
+    try { r.startListening(intent) } catch (_: Exception) { finishListening(recognizerRef = r); scheduleListenRetry(700); return }
+    listenDeadline?.let { main.removeCallbacks(it) }
+    val deadline = Runnable {
+      if (shouldKeepListening()) {
+        // Keep session alive while ringing; restart recognition if it got stuck.
+        finishListening(recognizerRef = r)
+        scheduleListenRetry(300)
+      }
+    }
+    listenDeadline = deadline
+    main.postDelayed(deadline, 8000L) // per-recognition watchdog; overall window enforced by listenUntil
   }
 
-  private fun inspect(bundle: Bundle?) {
-    if (!ringing || answered) return
+  private fun inspect(bundle: Bundle?): Boolean {
+    if (!ringing || answered) return false
     val heard = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.joinToString(" ").orEmpty().lowercase(Locale.ROOT)
-    if (heard.isBlank()) return
-    when {
-      rejects(heard) -> { stopListening(); rejectCall() }
-      answers(heard) -> { stopListening(); answerCall() }
+    if (heard.isBlank()) return false
+    return when {
+      rejectsWithMessage(heard) -> { listeningWanted = false; stopListening(); rejectAndSendMessage(); true }
+      answers(heard) -> { listeningWanted = false; stopListening(); answerCall(); true }
+      rejects(heard) -> { listeningWanted = false; stopListening(); rejectCall(); true }
+      else -> false
     }
   }
 
-  private fun answers(s: String) = Regex("\\b(answer|accept|pick up|receive|yes|yeah|okay|ok|haan|han)\\b").containsMatchIn(s) ||
-    listOf("जवाब", "उत्तर", "स्वीकार", "उठाओ", "উত্তর", "রিসিভ", "ধরো", "হ্যাঁ").any { s.contains(it) }
+  private fun answers(s: String) = Regex("\\b(answer|accept|pick up|receive|yes|yeah|yep|ok|okay|sure|haan|han|ha)\\b").containsMatchIn(s) ||
+    listOf("जवाब", "उत्तर", "स्वीकार", "उठाओ", "फोन उठाओ", "हाँ", "हां", "উত্তর", "রিসিভ", "ধরো", "কল ধরো", "হ্যাঁ").any { s.contains(it) }
 
-  private fun rejects(s: String) = Regex("\\b(reject|decline|end call|hang up|cut|no|nope|cancel)\\b").containsMatchIn(s) ||
-    listOf("काट", "अस्वीकार", "नहीं", "কাট", "রিজেক্ট", "না").any { s.contains(it) }
+  private fun rejectsWithMessage(s: String): Boolean {
+    val hasReject = rejects(s)
+    val hasMsg = Regex("\\b(message|msg|sms|text|reply|send message|send a message)\\b").containsMatchIn(s) ||
+      listOf("मैसेज", "संदेश", "মেসেজ", "বার্তা", "ম্যাসেজ").any { s.contains(it) }
+    return hasReject && hasMsg
+  }
 
-  private fun finishListening() {
-    timeout?.let { main.removeCallbacks(it) }
-    timeout = null
-    val r = recognizer
-    recognizer = null
+  private fun rejects(s: String) = Regex("\\b(reject|decline|hang up|hangup|end call|cut|no|nope|cancel|busy|not now)\\b").containsMatchIn(s) ||
+    listOf("काट", "अस्वीकार", "नहीं", "रिजेक्ट", "ব্যস্ত", "কাট", "রিজেক্ট", "না").any { s.contains(it) }
+
+  private fun finishListening(recognizerRef: SpeechRecognizer? = null) {
+    listenDeadline?.let { main.removeCallbacks(it) }
+    listenDeadline = null
+    listenRetry?.let { main.removeCallbacks(it) }
+    listenRetry = null
+    val r = recognizerRef ?: recognizer
+    if (recognizerRef == null || recognizerRef === recognizer) recognizer = null
+    try { r?.setRecognitionListener(null) } catch (_: Exception) {}
     try { r?.stopListening() } catch (_: Exception) {}
     try { r?.cancel() } catch (_: Exception) {}
     try { r?.destroy() } catch (_: Exception) {}
   }
 
-  private fun stopListening() = finishListening()
+  private fun stopListening() {
+    listeningWanted = false
+    listenUntil = 0L
+    finishListening()
+  }
 
   @Suppress("MissingPermission")
   private fun answerCall() {
@@ -324,6 +384,30 @@ class CallWatcher(
     } catch (_: Exception) { false }
     val rejected = ok || SaaraNotifications.callAction(listOf("decline", "reject", "hang up", "hangup", "end call", "disconnect", "काट", "अस्वीकार", "रिजेक्ट"))
     Bus.add("system", if (rejected) "Rejecting the call." else "Could not reject automatically. Reject it on the phone.", true)
+  }
+
+  @Suppress("MissingPermission")
+  private fun rejectAndSendMessage() {
+    rejectCall()
+    val target = number.ifBlank { SaaraNotifications.callInfo()?.second.orEmpty() }.trim()
+    if (target.isBlank()) {
+      Bus.add("system", "Call rejected, but I couldn't find the caller number to send a message.", true)
+      return
+    }
+    if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+      Bus.add("system", "Call rejected. SMS permission is missing, so I couldn't send a message.", true)
+      return
+    }
+    try {
+      val sms = if (Build.VERSION.SDK_INT >= 31) ctx.getSystemService(android.telephony.SmsManager::class.java) else android.telephony.SmsManager.getDefault()
+      val msg = "Can't talk now, I'll call you back."
+      val parts = sms.divideMessage(msg)
+      if (parts.size <= 1) sms.sendTextMessage(target, null, msg, null, null)
+      else sms.sendMultipartTextMessage(target, null, parts, null, null)
+      Bus.add("system", "Sent message: \"$msg\"", true)
+    } catch (e: Exception) {
+      Bus.add("system", "Call rejected, but sending message failed: ${e.message}", true)
+    }
   }
 
   private fun speakerIfNoBluetooth() {
