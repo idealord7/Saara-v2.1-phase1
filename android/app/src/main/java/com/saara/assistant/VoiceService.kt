@@ -658,13 +658,31 @@ class VoiceService : Service() {
     Bus.diag("power", "WS released ($reason)")
   }
 
+  private fun bubbleMicGateEnabled(): Boolean = Prefs.on(this, "f_bubble", false) && Prefs.on(this, "f_bubble_mic_gate", false)
+
+  private fun bubbleAllowsMic(): Boolean {
+    if (!bubbleMicGateEnabled()) return true
+    val h = chatHead ?: return false
+    return !h.isDocked()
+  }
+
+  fun onBubbleStateChanged(present: Boolean, docked: Boolean) {
+    if (!bubbleMicGateEnabled()) return
+    if (!present || docked) {
+      Bus.diag("bubble", "Bubble ${if (!present) "hidden" else "docked to edge"} — mic paused by Bubble-Visibility Mic Gating.")
+    } else {
+      Bus.diag("bubble", "Bubble visible on screen — mic restored by Bubble-Visibility Mic Gating.")
+    }
+    applyFeatureGates("bubble_state:${if (present) "present" else "gone"}:${if (docked) "docked" else "visible"}")
+  }
+
   /** Saara ON: only start services for features that are actually enabled/in use. */
   fun applyFeatureGates(reason: String = "gate") {
     if (!running || !Bus.assistantOn) return
     refreshCalls()
     registerAutomationEventsIfNeeded()
     val pm = Power.mode(this)
-    val micWanted = micEnabled && has(Manifest.permission.RECORD_AUDIO) && Power.allows(this, Power.Cap.MIC)
+    val micWanted = micEnabled && has(Manifest.permission.RECORD_AUDIO) && Power.allows(this, Power.Cap.MIC) && bubbleAllowsMic()
     if (micWanted) {
       ensureCaptureStarted()
       if (ready && !isSaraActive && Power.allows(this, Power.Cap.WAKE)) maybeStartIdleWakeEngine()
@@ -673,6 +691,7 @@ class VoiceService : Service() {
       stopIdleWakeEngine(); stopCapture()
       if (micEnabled && has(Manifest.permission.RECORD_AUDIO) && !Power.allows(this, Power.Cap.MIC)) Bus.diag("power", "Mic held off by ${pm.label} power mode (on-demand only).")
       if (micEnabled && !has(Manifest.permission.RECORD_AUDIO)) Bus.diag("mic", "Mic permission missing; mic features stay off.")
+      if (micEnabled && bubbleMicGateEnabled() && !bubbleAllowsMic()) Bus.diag("bubble", "Mic paused: bubble is docked/hidden at edge (Bubble-Visibility Mic Gating).")
     }
     if (!Prefs.on(this, "f_share", true)) { stopCam(false); stopScreen(false) }
     if (!Power.allows(this, Power.Cap.CAMERA)) stopCam(false)
@@ -700,6 +719,7 @@ class VoiceService : Service() {
         override fun statusText(): String = Bus.status
         override fun recentMessages(limit: Int): List<Msg> = synchronized(Bus) { Bus.msgs.takeLast(limit).map { Msg(it.id, it.role, it.text, it.ts) } }
         override fun onAnchorChanged() { updateOverlay() }
+        override fun onBubbleStateChanged(present: Boolean, docked: Boolean) { this@VoiceService.onBubbleStateChanged(present, docked) }
       })
       chatHead?.show()
     } else {
@@ -1186,6 +1206,7 @@ class VoiceService : Service() {
   // ---------- On-device OpenWakeWord/TFLite (idle: local wake only, no Gemini stream) ----------
   private fun maybeStartIdleWakeEngine() {
     if (localWakeUnavailable) return
+    if (!bubbleAllowsMic()) return
     if (!running || !ready || !micEnabled || callActive || enrolling || isSaraActive || !captureRunning) return
     synchronized(wakeLock) {
       val cur = wakeEngine
@@ -1246,6 +1267,7 @@ class VoiceService : Service() {
   // ---------- Continuous AudioRecord capture (hardware on, software gated) ----------
   private fun ensureCaptureStarted() {
     if (!running || !ready || !micEnabled || callActive || enrolling || captureRunning) return
+    if (!bubbleAllowsMic()) return
     if (!Power.allows(this, Power.Cap.MIC)) return
     if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       Bus.add("system", "Microphone permission is missing. Allow Microphone in Android app permissions.", true)

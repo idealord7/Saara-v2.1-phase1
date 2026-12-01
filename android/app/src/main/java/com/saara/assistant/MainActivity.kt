@@ -974,7 +974,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---- SCREEN & OVERLAY ----
     addCategory("Screen & Overlay", "Screen & Overlay", "Screen automation, sharing, overlay, clipboard, and OCR actions.", listOf(
-      arrayOf("screen automation accessibility camera screen sharing live caption overlay floating bubble clipboard copy paste screenask ocr summarize autofill extract", "screen", "overlay", "bubble", "clipboard", "ocr", "accessibility", "camera", "share") to { r ->
+      arrayOf("screen automation accessibility camera screen sharing live caption overlay floating bubble mic gating edge dock visibility clipboard copy paste screenask ocr summarize autofill extract", "screen", "overlay", "bubble", "mic", "dock", "clipboard", "ocr", "accessibility", "camera", "share") to { r ->
         feature(r, "Screen automation (Accessibility)", "Read screen, tap/type/scroll in other apps.", "f_ui", true, { a11yOn() }, "Enable Accessibility", { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         feature(r, "Camera & screen sharing", "Allow live camera/screen frames and one-shot screen capture/OCR.", "f_share", true, { has(Manifest.permission.CAMERA) }, "Allow camera", { requestPermissions(arrayOf(Manifest.permission.CAMERA), 3) })
         feature(r, "Live caption overlay", "Compact status/caption pill over other apps. When bubble is ON, caption stays beside bubble.", "f_overlay", true, { Settings.canDrawOverlays(this) }, "Allow overlay", { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) })
@@ -994,6 +994,19 @@ class MainActivity : AppCompatActivity() {
           val edgeSw = Switch(this); edgeSw.isChecked = Prefs.on(this, "bubble_edge_hide", false)
           edgeSw.setOnCheckedChangeListener { _, v -> Prefs.plain(this).edit().putBoolean("bubble_edge_hide", v).apply(); VoiceService.instance?.refreshBubbleCustomization() }
           edgeRow.addView(edgeSw); c.addView(edgeRow)
+
+          val gateRow = LinearLayout(this); gateRow.gravity = Gravity.CENTER_VERTICAL; gateRow.setPadding(0, dp(10), 0, 0)
+          val gateCol = LinearLayout(this); gateCol.orientation = LinearLayout.VERTICAL
+          gateCol.addView(tv("Mic only when bubble is visible", 14f, TXT, true))
+          gateCol.addView(tv("When ON, microphone listening/capture is allowed only while the floating bubble is visible on screen (outside the edge). Docking/hiding it to the edge pauses mic, wake listening, and voice-match audio loops immediately. Bringing it back restores mic based on current mode/mute/power gates.", 12f, SUB))
+          gateRow.addView(gateCol, LinearLayout.LayoutParams(0, -2, 1f))
+          val gateSw = Switch(this); gateSw.isChecked = Prefs.on(this, "f_bubble_mic_gate", false)
+          gateSw.setOnCheckedChangeListener { _, v ->
+            Prefs.plain(this).edit().putBoolean("f_bubble_mic_gate", v).apply()
+            VoiceService.instance?.applyFeatureGates("bubble_mic_gate")
+            toast(if (v) "Bubble-visibility mic gating ON" else "Bubble-visibility mic gating OFF")
+          }
+          gateRow.addView(gateSw); c.addView(gateRow)
         }
         feature(r, "Clipboard copy & paste", "Allow UI automation copy/paste helpers.", "f_clipboard", true, { true }, "", {})
         val scr = card(r)

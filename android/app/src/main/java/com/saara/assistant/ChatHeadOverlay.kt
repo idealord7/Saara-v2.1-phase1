@@ -42,6 +42,8 @@ class ChatHeadOverlay(
     fun statusText(): String
     fun recentMessages(limit: Int): List<Msg>
     fun onAnchorChanged() {}
+    fun onDockChanged(docked: Boolean) {}
+    fun onBubbleStateChanged(present: Boolean, docked: Boolean) {}
   }
 
   private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -132,6 +134,7 @@ class ChatHeadOverlay(
       removeBubble()
       expanded = false
       edgeHidden = false
+      callbacks.onBubbleStateChanged(false, false)
     }
   }
 
@@ -211,6 +214,7 @@ class ChatHeadOverlay(
     try {
       wm.addView(root, lp); bubbleView = root; bubbleLp = lp
       edgeHidden = false; snapToEdge(lp.x, lp.y, hideEdge = false)
+      callbacks.onBubbleStateChanged(true, edgeHidden)
     } catch (_: Exception) {}
   }
 
@@ -660,7 +664,12 @@ class ChatHeadOverlay(
     val hiddenX = if (onLeft) -(bubbleSize - edgeHidePeek) else sw - edgeHidePeek
     val targetX = if (hideEdge) hiddenX else revealedX
     val targetY = clamp(curY, dp(24), sh - bubbleSize - dp(24))
+    val dockChanged = edgeHidden != hideEdge
     edgeHidden = hideEdge
+    if (dockChanged) {
+      callbacks.onDockChanged(hideEdge)
+      if (bubbleView != null) callbacks.onBubbleStateChanged(true, hideEdge)
+    }
     snapAnimator?.cancel()
     snapAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
       duration = 180

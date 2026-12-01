@@ -48,6 +48,7 @@ object SaaraSelfState {
       append("- Power: ${se.optString("powerMode")} · ${se.optString("powerStatus")}\n")
       append("- Services: notifListener=${st.optBoolean("notificationListenerConnected")} notifAccess=${st.optBoolean("notificationAccessEnabled")} a11y=${st.optBoolean("accessibilityEnabled")} overlay=${st.optBoolean("overlayPermission")} batteryOptIgnored=${st.optBoolean("batteryOptimizationIgnored")}\n")
       append("- Sharing: cam=${st.optBoolean("cameraSharing")} screen=${st.optBoolean("screenSharing")} autoScreenStop=${st.optBoolean("screenAutoStop")}\n")
+      append("- Bubble: ${if (se.optBoolean("bubble")) "ON" else "OFF"} · edgeHide=${se.optBoolean("bubbleEdgeHide")} · micVisibilityGate=${se.optBoolean("bubbleMicVisibilityGate")}\n")
       append("- Persona/Companion: ${se.optString("companionMode", "normal")} · normalVoice=${se.optString("voiceNormal", "Aoede")} · girlfriendVoice=${se.optString("voiceGirlfriend", "Kore")}\n")
       append("- Session timeout: ${if (se.optBoolean("sessionTimeoutEnabled")) se.optInt("sessionTimeoutSec").toString() + "s" else "OFF"} · language=${se.optString("language")}\n")
       append("- Wake phrases: ${se.optJSONArray("wakePhrases")?.length() ?: 0}\n")
@@ -108,6 +109,8 @@ object SaaraSelfState {
     put("bargeIn", Prefs.on(c, "f_barge_in", true))
     put("overlay", Prefs.on(c, "f_overlay", true))
     put("bubble", Prefs.on(c, "f_bubble", false))
+    put("bubbleEdgeHide", Prefs.on(c, "bubble_edge_hide", false))
+    put("bubbleMicVisibilityGate", Prefs.on(c, "f_bubble_mic_gate", false))
     put("screenAutomation", Prefs.on(c, "f_ui", true))
     put("cameraScreenSharingFeature", Prefs.on(c, "f_share", true))
   }
