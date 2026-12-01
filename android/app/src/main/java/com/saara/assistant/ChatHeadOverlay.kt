@@ -236,6 +236,8 @@ class ChatHeadOverlay(
             edgeHidden = false
             updateBubbleLayout()
             callbacks.onAnchorChanged()
+            callbacks.onDockChanged(false)
+            callbacks.onBubbleStateChanged(true, false)
             revealedFromEdge = true
           }
           startX = lp.x; startY = lp.y

@@ -708,7 +708,7 @@ class VoiceService : Service() {
     val micWanted = micEnabled && has(Manifest.permission.RECORD_AUDIO) && Power.allows(this, Power.Cap.MIC) && bubbleAllowsMic()
     if (micWanted) {
       ensureCaptureStarted()
-      if (ready && !isSaraActive && Power.allows(this, Power.Cap.WAKE)) maybeStartIdleWakeEngine()
+      if (!isSaraActive && Power.allows(this, Power.Cap.WAKE)) maybeStartIdleWakeEngine()
       else if (!Power.allows(this, Power.Cap.WAKE)) stopIdleWakeEngine()
     } else {
       stopIdleWakeEngine(); stopCapture()
@@ -1230,7 +1230,7 @@ class VoiceService : Service() {
   private fun maybeStartIdleWakeEngine() {
     if (localWakeUnavailable) return
     if (!bubbleAllowsMic()) return
-    if (!running || !ready || !micEnabled || callActive || enrolling || isSaraActive || !captureRunning) return
+    if (!running || !micEnabled || callActive || enrolling || isSaraActive || !captureRunning) return
     synchronized(wakeLock) {
       val cur = wakeEngine
       if (cur != null && cur.running) return
@@ -1289,7 +1289,7 @@ class VoiceService : Service() {
 
   // ---------- Continuous AudioRecord capture (hardware on, software gated) ----------
   private fun ensureCaptureStarted() {
-    if (!running || !ready || !micEnabled || callActive || enrolling || captureRunning) return
+    if (!running || !micEnabled || callActive || enrolling || captureRunning) return
     if (!bubbleAllowsMic()) return
     if (!Power.allows(this, Power.Cap.MIC)) return
     if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -1331,7 +1331,8 @@ class VoiceService : Service() {
         while (running && captureRunning) {
           val n = try { rec.read(buf, 0, buf.size) } catch (_: Exception) { -1 }
           if (n > 0) {
-            if (!micEnabled || callActive || enrolling || !ready) continue
+            if (!micEnabled || callActive || enrolling) continue
+            val geminiReady = ready && ws != null
             val speaking = System.currentTimeMillis() < speakingUntil + 120L
             var si = 0; var bi = 0
             val scount = n / 2
@@ -1355,6 +1356,7 @@ class VoiceService : Service() {
                 continue
               }
               // Fallback: stream for inputTranscription wake detection only; handle() suppresses Gemini responses/actions in idle.
+              if (!geminiReady) continue
               if (speaking) continue
               if (onlyUser && shouldRejectNonUserVoice("wake_audio", manualBypass = isManualVoiceBypassActive())) continue
               val socket = ws ?: continue
@@ -1368,6 +1370,7 @@ class VoiceService : Service() {
               } catch (_: Exception) {}
               continue
             }
+            if (!geminiReady) continue
             val bargeInEnabled = Prefs.on(this@VoiceService, "f_barge_in", true)
             // While speaking, only stream when barge-in is enabled so user can interrupt; echo guards handle self-voice.
             if (speaking && !bargeInEnabled) continue
