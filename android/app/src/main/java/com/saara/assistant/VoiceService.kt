@@ -1725,51 +1725,60 @@ class VoiceService : Service() {
           for (i in 0 until calls.length()) {
             val c = calls.getJSONObject(i)
             val name = c.getString("name"); val args = c.optJSONObject("args") ?: JSONObject()
-            noteSession(status = "executing", activeGoal = lastTaskNote, lastStep = "running $name", pending = "complete $name and continue task")
-            Bus.diag("tool", "$name $args")
-            val sig = ToolFailSig(name, toolFailureSig(name, args))
-            val priorFails = synchronized(toolFailCounts) { toolFailCounts[sig] ?: 0 }
-            val r = if (priorFails >= TOOL_FAIL_CAP && (name == "ui_action" || name == "device_control")) {
-              val msg = failureVoiceMessage(name, args, "not found")
-              val blocked = "ACTION_BLOCKED: Same action failed $priorFails times. $msg Do not retry the same action. Explain the issue to the user and ask how to proceed, or try a clearly different approach if the user asked."
-              Bus.diag("tool", "→ blocked by retry cap: $sig")
-              Bus.add("system", "Blocked repeated action: ${humanActionLabel(name, args)} ($priorFails failed attempts).", true)
-              maybeSpeakToolFailure(name, args, blocked, priorFails, pendingVoice)
-            } else {
-              Tools.run(this, name, args)
-            }
-            Bus.diag("tool", "→ $r")
-            toolSummary(name, args, r)?.let { Bus.add("system", it, true) }
-            val alreadyBlocked = r.startsWith("ACTION_BLOCKED")
-            val failed = isActionFailure(name, r)
-            if (failed) {
-              val count = if (alreadyBlocked) synchronized(toolFailCounts) { toolFailCounts[sig] ?: TOOL_FAIL_CAP }
-              else synchronized(toolFailCounts) { val n = (toolFailCounts[sig] ?: 0) + 1; toolFailCounts[sig] = n; n }
-              if (!alreadyBlocked) consecutiveToolFailures++
-              var rr = if (alreadyBlocked) r else maybeSpeakToolFailure(name, args, r, count, pendingVoice)
-              if (!rr.contains("VOICE_FEEDBACK_REQUIRED") && consecutiveToolFailures >= TOOL_FAIL_CONSEC_CAP && consecutiveToolFailures % TOOL_FAIL_CONSEC_CAP == 0) {
-                val msg = "I'm running into repeated issues completing this step. ${failureVoiceMessage(name, args, r)}"
-                Bus.add("system", "Repeated failures: $consecutiveToolFailures. Asking user for guidance.", true)
-                pendingVoice.add(msg)
-                rr = rr.trimEnd() + "\n[VOICE_FEEDBACK_REQUIRED] Multiple actions have failed ($consecutiveToolFailures in a row). Stop retrying blindly. Explain what's failing and ask the user how to proceed."
+            var r = "error: tool failed"
+            var executed = false
+            try {
+              noteSession(status = "executing", activeGoal = lastTaskNote, lastStep = "running $name", pending = "complete $name and continue task")
+              Bus.diag("tool", "$name $args")
+              val sig = ToolFailSig(name, toolFailureSig(name, args))
+              val priorFails = synchronized(toolFailCounts) { toolFailCounts[sig] ?: 0 }
+              r = if (priorFails >= TOOL_FAIL_CAP && (name == "ui_action" || name == "device_control")) {
+                val msg = failureVoiceMessage(name, args, "not found")
+                val blocked = "ACTION_BLOCKED: Same action failed $priorFails times. $msg Do not retry the same action. Explain the issue to the user and ask how to proceed, or try a clearly different approach if the user asked."
+                Bus.diag("tool", "→ blocked by retry cap: $sig")
+                Bus.add("system", "Blocked repeated action: ${humanActionLabel(name, args)} ($priorFails failed attempts).", true)
+                maybeSpeakToolFailure(name, args, blocked, priorFails, pendingVoice)
+              } else {
+                executed = true
+                Tools.run(this, name, args)
               }
-              maybeNudgeUserInput(name, args, rr, pendingVoice)
-              noteSession(status = "task_error", activeGoal = lastTaskNote, lastStep = "$name: ${rr.take(120)}", pending = "ask user or try different approach after $name failure", lastError = rr.take(200))
-              out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, rr))))
-            } else {
-              synchronized(toolFailCounts) { toolFailCounts.remove(sig) }
-              val hardFail = r.startsWith("error") || r.startsWith("timeout") || r.contains("timed out", true) || r.contains("permission missing", true)
-              if (hardFail) consecutiveToolFailures++ else consecutiveToolFailures = 0
-              var rr = r
-              if (hardFail && consecutiveToolFailures >= TOOL_FAIL_CONSEC_CAP && consecutiveToolFailures % TOOL_FAIL_CONSEC_CAP == 0) {
-                val msg = "I'm running into repeated issues completing this step. ${failureVoiceMessage(name, args, r)}"
-                Bus.add("system", "Repeated failures: $consecutiveToolFailures. Asking user for guidance.", true)
-                pendingVoice.add(msg)
-                rr = r.trimEnd() + "\n[VOICE_FEEDBACK_REQUIRED] Multiple actions have failed ($consecutiveToolFailures in a row). Stop retrying blindly. Explain what's failing and ask the user how to proceed."
+              Bus.diag("tool", "→ $r")
+              try { toolSummary(name, args, r)?.let { Bus.add("system", it, true) } } catch (_: Exception) {}
+              val alreadyBlocked = r.startsWith("ACTION_BLOCKED")
+              val failed = isActionFailure(name, r)
+              if (failed) {
+                val count = if (alreadyBlocked) synchronized(toolFailCounts) { toolFailCounts[sig] ?: TOOL_FAIL_CAP }
+                else synchronized(toolFailCounts) { val n = (toolFailCounts[sig] ?: 0) + 1; toolFailCounts[sig] = n; n }
+                if (!alreadyBlocked) consecutiveToolFailures++
+                var rr = if (alreadyBlocked) r else maybeSpeakToolFailure(name, args, r, count, pendingVoice)
+                if (!rr.contains("VOICE_FEEDBACK_REQUIRED") && consecutiveToolFailures >= TOOL_FAIL_CONSEC_CAP && consecutiveToolFailures % TOOL_FAIL_CONSEC_CAP == 0) {
+                  val msg = "I'm running into repeated issues completing this step. ${failureVoiceMessage(name, args, r)}"
+                  Bus.add("system", "Repeated failures: $consecutiveToolFailures. Asking user for guidance.", true)
+                  pendingVoice.add(msg)
+                  rr = rr.trimEnd() + "\n[VOICE_FEEDBACK_REQUIRED] Multiple actions have failed ($consecutiveToolFailures in a row). Stop retrying blindly. Explain what's failing and ask the user how to proceed."
+                }
+                try { maybeNudgeUserInput(name, args, rr, pendingVoice) } catch (_: Exception) {}
+                noteSession(status = "task_error", activeGoal = lastTaskNote, lastStep = "$name: ${rr.take(120)}", pending = "ask user or try different approach after $name failure", lastError = rr.take(200))
+                out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, rr))))
+              } else {
+                synchronized(toolFailCounts) { toolFailCounts.remove(sig) }
+                val hardFail = r.startsWith("error") || r.startsWith("timeout") || r.contains("timed out", true) || r.contains("permission missing", true)
+                if (hardFail) consecutiveToolFailures++ else consecutiveToolFailures = 0
+                var rr = r
+                if (hardFail && consecutiveToolFailures >= TOOL_FAIL_CONSEC_CAP && consecutiveToolFailures % TOOL_FAIL_CONSEC_CAP == 0) {
+                  val msg = "I'm running into repeated issues completing this step. ${failureVoiceMessage(name, args, r)}"
+                  Bus.add("system", "Repeated failures: $consecutiveToolFailures. Asking user for guidance.", true)
+                  pendingVoice.add(msg)
+                  rr = r.trimEnd() + "\n[VOICE_FEEDBACK_REQUIRED] Multiple actions have failed ($consecutiveToolFailures in a row). Stop retrying blindly. Explain what's failing and ask the user how to proceed."
+                }
+                try { maybeNudgeUserInput(name, args, rr, pendingVoice) } catch (_: Exception) {}
+                noteSession(status = if (hardFail) "task_error" else "executing", activeGoal = lastTaskNote, lastStep = "$name: ${rr.take(120)}", pending = if (hardFail) "retry or adapt after $name failure" else "continue task after $name", lastError = if (hardFail) rr.take(200) else "")
+                out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, rr))))
               }
-              maybeNudgeUserInput(name, args, rr, pendingVoice)
-              noteSession(status = if (hardFail) "task_error" else "executing", activeGoal = lastTaskNote, lastStep = "$name: ${rr.take(120)}", pending = if (hardFail) "retry or adapt after $name failure" else "continue task after $name", lastError = if (hardFail) rr.take(200) else "")
-              out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, rr))))
+            } catch (e: Exception) {
+              Bus.diag("tool", "guard error: ${e.message}")
+              val fallback = if (executed) r else try { Tools.run(this, name, args) } catch (x: Exception) { "error: ${x.message}" }
+              try { out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, fallback)))) } catch (_: Exception) {}
             }
           }
           ws?.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", out)).toString())
