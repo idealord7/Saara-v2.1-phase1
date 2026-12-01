@@ -100,6 +100,10 @@ class VoiceService : Service() {
   private var screen: ScreenShare? = null
   @Volatile private var screenAuto = false
   private val screenAutoStop = Runnable { if (Bus.screenOn && screenAuto) stopScreen(true) }
+  // Reuse MediaProjection consent for active session to avoid repeated system popups.
+  @Volatile private var screenPermCode: Int = 0
+  @Volatile private var screenPermData: Intent? = null
+  @Volatile private var screenPermAt: Long = 0L
   private var automationReceiver: android.content.BroadcastReceiver? = null
   private var calls: CallWatcher? = null
   @Volatile private var callActive = false
@@ -1325,7 +1329,7 @@ class VoiceService : Service() {
     val explicitTrigger = wakeNoPhrase || cmd != null
     if (i?.action != "STOP") bubbleDismissedByUser = false
     when (i?.action) {
-      "STOP" -> { closeSession(reason = "service_stop", announce = false); Bus.assistantOn = false; Prefs.plain(this).edit().putBoolean("saara_enabled", false).apply(); enterBubbleStandby(); return START_NOT_STICKY }
+      "STOP" -> { clearScreenPermission(); closeSession(reason = "service_stop", announce = false); Bus.assistantOn = false; Prefs.plain(this).edit().putBoolean("saara_enabled", false).apply(); enterBubbleStandby(); return START_NOT_STICKY }
       ACTION_WAKE -> { if (running && !Bus.assistantOn) { setAssistantEnabled(true); return START_STICKY }; if (running && ready && micEnabled && !callActive) { ensureCaptureStarted(); startSession(); Bus.diag("wake", "Woke up from device button.") }; if (!running) { /* fall through to start then wake */ } else { refreshBubble(); return START_STICKY } }
       "CAM_START", "CAM_STOP", "SCREEN_START", "SCREEN_CAPTURE", "SCREEN_STOP" -> { if (!running || !Bus.assistantOn) { stopSelf(); return START_NOT_STICKY }; share(i!!); return START_STICKY }
     }
@@ -1464,11 +1468,16 @@ class VoiceService : Service() {
 
   private fun captureScreenOnce(code: Int, data: Intent?, mode: String) {
     if (data == null || code == 0) { Bus.add("system", "Screen capture was not allowed.", true); return }
+    cacheScreenPermission(code, data)
     Bus.add("system", if (mode == "ocr") "Capturing screen for OCR/form extraction…" else "Capturing screen for context…", true)
     Thread {
       try {
         val cap = ScreenCapture.captureOnce(this, code, data)
-        if (cap == null) { Bus.add("system", "Screen capture failed.", true); return@Thread }
+        if (cap == null) {
+          clearScreenPermission()
+          Bus.add("system", "Screen capture failed. Please allow screen sharing again if prompted.", true)
+          return@Thread
+        }
         val b64 = android.util.Base64.encodeToString(cap, android.util.Base64.NO_WRAP)
         if (mode == "ocr") {
           ScreenAnalyzer.extractForm(this, b64) { result -> Bus.add("saara", result, true) }
@@ -1501,14 +1510,35 @@ class VoiceService : Service() {
     if (Bus.camOn) { Bus.camOn = false; fg(); if (say) { Bus.add("system", "Done: Camera sharing stopped", true); tellModel("[System] Camera sharing stopped. Do not reply.") } }
     Bus.ping()
   }
+  fun hasCachedScreenPermission(): Boolean = screenPermCode != 0 && screenPermData != null
+  fun cachedScreenPermCode(): Int = screenPermCode
+  fun cachedScreenPermData(): Intent? = screenPermData?.let { Intent(it) }
+  fun cacheScreenPermission(code: Int, data: Intent?) {
+    if (code == 0 || data == null) return
+    screenPermCode = code
+    screenPermData = Intent(data)
+    screenPermAt = System.currentTimeMillis()
+  }
+  fun clearScreenPermission() { screenPermCode = 0; screenPermData = null; screenPermAt = 0L }
+
   private fun startScreen(code: Int, data: Intent?, auto: Boolean) {
     if (!Bus.assistantOn || !Prefs.on(this, "f_share", true)) { Bus.add("system", "Screen sharing is disabled while Saara is off or Camera/screen sharing is off.", true); return }
     if (!Power.allows(this, Power.Cap.SCREEN)) { Power.acquire(Power.Cap.SCREEN, "screen_task"); screenPowerLease = true }
     if (data == null || code == 0) { Bus.add("system", "Screen sharing was not allowed.", true); if (screenPowerLease) { Power.release(Power.Cap.SCREEN); screenPowerLease = false }; return }
+    cacheScreenPermission(code, data)
+    if (Bus.screenOn && screen != null) {
+      main.removeCallbacks(screenAutoStop); screenAuto = auto; Bus.screenAuto = auto
+      if (auto) armScreenAuto(300_000L)
+      Bus.diag("screen", "Screen sharing already active; reusing active session.")
+      return
+    }
     main.removeCallbacks(screenAutoStop); screenAuto = auto; Bus.screenAuto = auto; Bus.screenOn = true; fg()
     val s = screen ?: ScreenShare(this, { sendFrame(it) }, { main.post { stopScreen(true) } }).also { screen = it }
     val err = s.start(code, data)
-    if (err != null) { Bus.add("system", err, true); stopScreen(false); return }
+    if (err != null) {
+      clearScreenPermission()
+      Bus.add("system", err, true); stopScreen(false); return
+    }
     Bus.add("system", if (auto) "Done: Screen sharing on for this task" else "Done: Screen sharing on", true)
     Bus.diag("screen", "Live screen frames are being sent to Gemini.")
     if (auto) armScreenAuto(300_000L)
@@ -1867,6 +1897,7 @@ class VoiceService : Service() {
     stopSpeaking()
     cam?.stop(); cam = null; Bus.camOn = false
     screen?.stop(); screen = null; Bus.screenOn = false
+    clearScreenPermission()
     ws?.close(1000, null)
     try { track?.release() } catch (_: Exception) {}
     chatHead?.hide(); chatHead = null; overlay?.hide()

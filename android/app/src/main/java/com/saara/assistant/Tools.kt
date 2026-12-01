@@ -146,7 +146,7 @@ object Tools {
       return "STOPPED: the user interrupted the task. Do not continue. Acknowledge briefly and wait for a new instruction."
     }
     val confirmation = TaskControl.confirmationFor(name, a)
-    if (confirmation != null && !TaskControl.isApproved()) return TaskControl.request(confirmation)
+    if (confirmation != null && !TaskControl.isApproved()) return TaskControl.request(confirmation, TaskControl.actionKey(name, a))
     try { Db.get(c).recall(Bus.lastUser, 6) } catch (_: Exception) {} // pre-task memory touch/prune
     val started = System.currentTimeMillis()
     val result = try {
