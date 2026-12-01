@@ -585,7 +585,45 @@ class MainActivity : AppCompatActivity() {
         pc.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         pc.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(6) })
         pc.addView(tv("Girlfriend Mode uses an affectionate, caring, playful Bengali companion style (addresses you as “তুমি”, respects your preferred name/nickname) while keeping boundaries safe and respectful.", 12f, SUB))
-        addSettingsUpdater { paint() }
+
+        fun voiceForMode(mode: String): String {
+          val p = Prefs.plain(this)
+          val m = if (mode == "girlfriend") "girlfriend" else "normal"
+          val key = if (m == "girlfriend") "voice_girlfriend" else "voice_normal"
+          val def = if (m == "girlfriend") "Kore" else "Aoede"
+          return p.getString(key, p.getString("voice", def))?.trim()?.ifBlank { def } ?: def
+        }
+        fun setVoiceForMode(mode: String, voice: String) {
+          val m = if (mode == "girlfriend") "girlfriend" else "normal"
+          val key = if (m == "girlfriend") "voice_girlfriend" else "voice_normal"
+          Prefs.plain(this).edit().putString(key, voice).putString("voice", voice).apply()
+          VoiceService.instance?.refreshVoiceConfig("settings:$m")
+        }
+
+        pc.addView(tv("Mode voice settings", 14f, TXT, true), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+        pc.addView(tv("Each mode has its own voice. Changes apply automatically when Saara reconnects.", 12f, SUB))
+        val normalVoiceBtn = btn("", SURF2) {}
+        val gfVoiceBtn = btn("", SURF2) {}
+        fun paintVoices() {
+          normalVoiceBtn.text = "Normal voice: ${voiceForMode("normal")}  ▾"
+          gfVoiceBtn.text = "Girlfriend voice: ${voiceForMode("girlfriend")}  ▾"
+        }
+        normalVoiceBtn.setOnClickListener {
+          AlertDialog.Builder(this).setTitle("Normal Mode Voice").setItems(VOICES.toTypedArray()) { _, w ->
+            setVoiceForMode("normal", VOICES[w]); paintVoices(); toast("Normal mode voice: ${VOICES[w]}")
+          }.show()
+        }
+        gfVoiceBtn.setOnClickListener {
+          AlertDialog.Builder(this).setTitle("Girlfriend Mode Voice").setItems(VOICES.toTypedArray()) { _, w ->
+            setVoiceForMode("girlfriend", VOICES[w]); paintVoices(); toast("Girlfriend mode voice: ${VOICES[w]}")
+          }.show()
+        }
+        val vLp = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        pc.addView(normalVoiceBtn, vLp)
+        pc.addView(gfVoiceBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(4) })
+        paintVoices()
+
+        addSettingsUpdater { paint(); paintVoices() }
         paint()
       }
     ))
@@ -862,7 +900,7 @@ class MainActivity : AppCompatActivity() {
         val key = edit(if (saved) "API key saved ✓ (type a new one to replace)" else "Paste Gemini API key", true)
         c3.addView(tv("Gemini API key", 12f, SUB)); c3.addView(key)
         val model = edit("Live model"); model.setText(Prefs.plain(this).getString("model", "gemini-3.1-flash-live-preview"))
-        var voiceName = Prefs.plain(this).getString("voice", "Aoede") ?: "Aoede"
+        var voiceName = Prefs.plain(this).getString("voice_normal", Prefs.plain(this).getString("voice", "Aoede")) ?: "Aoede"
         c3.addView(tv("Live / Primary model", 12f, SUB)); c3.addView(model)
         val pick = btn("Pick model from list", SURF2) {
           val all = (MODELS + fetchedModels).distinct()
@@ -874,13 +912,14 @@ class MainActivity : AppCompatActivity() {
         }
         val lp1 = LinearLayout.LayoutParams(-1, -2); lp1.topMargin = dp(8)
         c3.addView(pick, lp1); c3.addView(fetch, lp1)
-        val voiceBtn = btn("Voice: $voiceName  ▾", SURF2) {}
-        voiceBtn.setOnClickListener { AlertDialog.Builder(this).setTitle("Voice").setItems(VOICES.toTypedArray()) { _, w -> voiceName = VOICES[w]; voiceBtn.text = "Voice: $voiceName  ▾" }.show() }
+        val voiceBtn = btn("Default/Normal voice: $voiceName  ▾", SURF2) {}
+        voiceBtn.setOnClickListener { AlertDialog.Builder(this).setTitle("Default / Normal Mode Voice").setItems(VOICES.toTypedArray()) { _, w -> voiceName = VOICES[w]; voiceBtn.text = "Default/Normal voice: $voiceName  ▾" }.show() }
         c3.addView(voiceBtn, lp1)
         val sb = btn("Save settings") {
-          Prefs.plain(this).edit().putString("model", model.text.toString().trim()).putString("voice", voiceName).apply()
+          Prefs.plain(this).edit().putString("model", model.text.toString().trim()).putString("voice", voiceName).putString("voice_normal", voiceName).apply()
           if (key.text.isNotBlank()) { Prefs.secure(this).edit().putString("apiKey", key.text.toString().trim()).apply(); key.text.clear(); key.hint = "API key saved ✓ (type a new one to replace)" }
-          toast("Saved. Stop and Start Saara to apply.")
+          VoiceService.instance?.refreshVoiceConfig("settings_save")
+          toast("Saved. Voice applies on reconnect; other live settings may need Stop/Start.")
         }
         c3.addView(sb, lp1)
         c3.addView(btn("Get free Gemini API key", SURF2) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/app/apikey"))) }, lp1)

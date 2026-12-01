@@ -91,6 +91,8 @@ class VoiceService : Service() {
   @Volatile private var liveModelIndex = 0
   private var liveCandidates: List<String> = emptyList()
   private var liveModel: String = ""
+  @Volatile private var appliedLiveVoice: String = ""
+  @Volatile private var appliedCompanionMode: String = ""
   private var pendingCommand: String? = null
   private var track: AudioTrack? = null
   private val audioQ = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
@@ -166,9 +168,24 @@ class VoiceService : Service() {
 
   fun companionMode(): String = Prefs.plain(this).getString("companion_mode", "normal")?.lowercase(Locale.ROOT)?.takeIf { it == "girlfriend" } ?: "normal"
 
+  fun desiredLiveVoice(mode: String = companionMode()): String {
+    val p = Prefs.plain(this)
+    val m = mode.lowercase(Locale.ROOT).takeIf { it == "girlfriend" } ?: "normal"
+    val key = if (m == "girlfriend") "voice_girlfriend" else "voice_normal"
+    val def = if (m == "girlfriend") "Kore" else "Aoede"
+    val legacy = p.getString("voice", def) ?: def
+    return p.getString(key, legacy)?.trim()?.ifBlank { def } ?: def
+  }
+
   fun refreshPersonaMode() {
     val mode = companionMode()
-    Bus.diag("persona", "Persona mode: $mode")
+    val desiredVoice = desiredLiveVoice(mode)
+    Bus.diag("persona", "Persona mode: $mode · voice=$desiredVoice")
+    if (running && Bus.assistantOn && (appliedLiveVoice.isNotBlank() && desiredVoice != appliedLiveVoice || appliedCompanionMode.isNotBlank() && mode != appliedCompanionMode)) {
+      Bus.add("system", "Applying ${if (mode == "girlfriend") "Girlfriend" else "Normal"} mode voice ($desiredVoice)…", true)
+      reconnectForConfigChange("persona_mode:$mode:$desiredVoice")
+      return
+    }
     if (ready) {
       val msg = if (mode == "girlfriend")
         "[System] Persona mode changed to Girlfriend Mode. From now on, speak as an affectionate, caring, emotionally expressive partner in natural conversational Bengali/matching user language. Always address the user as 'তুমি' (never 'আপনি'). Avoid stiff/robotic naming unless user asked for a specific nickname; respect any nickname the user asked for. Use warm natural Bengali expressions when fitting (like 'কেন গো?', playful teasing, light pout/mock-anger, caring check-ins, encouragement), but keep it natural and not forced every line. Stay respectful and safe; no explicit sexual content/roleplay. Continue being helpful and completing tasks."
@@ -176,6 +193,27 @@ class VoiceService : Service() {
         "[System] Persona mode changed to Normal Mode. Return to Saara's standard helpful, clear, task-focused assistant tone and behavior."
       tellModel(msg)
     }
+  }
+
+  fun refreshVoiceConfig(reason: String = "voice_config") {
+    val mode = companionMode()
+    val desiredVoice = desiredLiveVoice(mode)
+    if (running && Bus.assistantOn && appliedLiveVoice.isNotBlank() && desiredVoice != appliedLiveVoice) {
+      Bus.add("system", "Applying voice setting ($desiredVoice)…", true)
+      reconnectForConfigChange("$reason:$desiredVoice")
+    }
+  }
+
+  private fun reconnectForConfigChange(reason: String) {
+    if (!running) return
+    noteSession(status = "reconnecting", lastStep = "Applying config: $reason", pending = lastTaskNote.ifBlank { "Resume recent conversation when reconnected." })
+    Bus.diag("conn", "Reconnecting to apply config: $reason")
+    ready = false
+    stopSpeaking(); audioQ.clear()
+    val old = ws
+    ws = null
+    try { old?.close(1000, "config_change") } catch (_: Exception) {}
+    if (shouldKeepWs()) main.postDelayed({ if (running && Bus.assistantOn && ws == null) connect() }, 350L)
   }
 
   fun refreshSpeakerGuardConfig() {
@@ -282,8 +320,17 @@ class VoiceService : Service() {
 
   private fun shouldRejectNonUserVoice(source: String, manualBypass: Boolean = false): Boolean {
     if (!UserVoiceProfile.onlyUserVoiceEnabled(this)) return false
-    if (!UserVoiceProfile.exists(this)) return false // graceful fallback; warned in config
-    if (manualBypass && UserVoiceProfile.bypassOnManual(this)) {
+    if (!UserVoiceProfile.exists(this)) {
+      val now = System.currentTimeMillis()
+      if (now - lastVoiceRejectLogAt > 4000L) {
+        lastVoiceRejectLogAt = now
+        Bus.diag("voice", "Voice rejected: no enrolled user voice profile ($source). Enroll in Settings > User-Only Voice.")
+      }
+      speakerGuard.lastDecision = "no_profile"
+      return true
+    }
+    val bypass = manualBypass || isManualVoiceBypassActive()
+    if (bypass && UserVoiceProfile.bypassOnManual(this)) {
       speakerGuard.lastDecision = "bypass_manual"
       return false
     }
@@ -309,6 +356,7 @@ class VoiceService : Service() {
       val pctStr = if (pct >= 0f) "%.0f%%".format(pct) else "n/a"
       val reason = when (speakerGuard.lastDecision) {
         "no_recent_match" -> "no_voice_match"
+        "no_profile" -> "no_voice_profile"
         "media_playing" -> "media_playback"
         else -> "below_threshold"
       }
@@ -1275,10 +1323,21 @@ class VoiceService : Service() {
               } catch (_: Exception) {}
               continue
             }
-            // ACTIVE: do NOT stream mic to Gemini while Saara is speaking — prevents self-voice feedback loop (mic hears TTS).
-            if (speaking) continue
-            if (onlyUser && UserVoiceProfile.verifyAllInputsEnabled(this@VoiceService) &&
-                shouldRejectNonUserVoice(if (isSaraActive) "live_audio" else "wake_audio", manualBypass = isManualVoiceBypassActive())) continue
+            val bargeInEnabled = Prefs.on(this@VoiceService, "f_barge_in", true)
+            // While speaking, only stream when barge-in is enabled so user can interrupt; echo guards handle self-voice.
+            if (speaking && !bargeInEnabled) continue
+            if (onlyUser && UserVoiceProfile.verifyAllInputsEnabled(this@VoiceService)) {
+              if (speaking) {
+                // During TTS, echo corrupts live speaker scoring. Allow barge-in for reliable interruption,
+                // but reject if no enrolled profile or explicit media-noise/manual-bypass rules apply.
+                if (!UserVoiceProfile.exists(this@VoiceService)) { shouldRejectNonUserVoice("barge_in_audio", manualBypass = isManualVoiceBypassActive()); continue }
+                if (UserVoiceProfile.rejectMediaNoise(this@VoiceService) && SpeakerGuard.isMediaPlaying(this@VoiceService)) {
+                  speakerGuard.lastDecision = "media_playing"; continue
+                }
+              } else if (shouldRejectNonUserVoice(if (isSaraActive) "live_audio" else "wake_audio", manualBypass = isManualVoiceBypassActive())) {
+                continue
+              }
+            }
             val socket = ws ?: continue
             val chunk = ByteArray(n)
             System.arraycopy(buf, 0, chunk, 0, n)
@@ -1625,6 +1684,10 @@ class VoiceService : Service() {
   private fun lost(msg: String) {
     ready = false
     if (!running) return
+    if (msg.contains("config_change")) {
+      if (shouldKeepWs()) Bus.setStatus("Applying config…")
+      return
+    }
     if (!Bus.assistantOn) { Bus.setStatus("Off"); return }
     val transient = ModelRouter.isTransientError(msg)
     val retryEnabled = Prefs.on(this, "f_offline_retry", true)
@@ -1659,7 +1722,10 @@ class VoiceService : Service() {
   private fun setup(): String {
     val p = Prefs.plain(this)
     val model = liveModel.ifBlank { ModelRouter.primaryModel(this) }
-    val voice = p.getString("voice", "Aoede") ?: "Aoede"
+    val modeForVoice = p.getString("companion_mode", "normal")?.lowercase(Locale.ROOT)?.takeIf { it == "girlfriend" } ?: "normal"
+    val voice = desiredLiveVoice(modeForVoice)
+    appliedLiveVoice = voice
+    appliedCompanionMode = modeForVoice
     val now = SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", Locale.US).format(Date())
     val taskMemory = if (Prefs.on(this, "learn_tasks", true)) try { TaskLearning.prompt(this) } catch (_: Exception) { "" } else ""
     val factMemory = try { Db.get(this).factsPrompt(Bus.lastUser, 18) } catch (_: Exception) { "" }

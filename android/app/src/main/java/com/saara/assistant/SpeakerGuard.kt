@@ -14,6 +14,7 @@ class SpeakerGuard(private val c: Context) {
   @Volatile var enabled: Boolean = false
   @Volatile var lastMatchPercent: Float = -1f
   @Volatile var lastMatchAt: Long = 0L
+  @Volatile var lastAcceptAt: Long = 0L
   @Volatile var lastDecision: String = "unknown"
 
   private val lock = Any()
@@ -64,6 +65,10 @@ class SpeakerGuard(private val c: Context) {
       pending = 0
       runCatching { features?.reset() }
     }
+    lastMatchPercent = -1f
+    lastMatchAt = 0L
+    lastAcceptAt = 0L
+    lastDecision = "unknown"
   }
 
   /** Feed 16kHz PCM samples (any count). Returns latest match percent or null if not enough data. */
@@ -137,10 +142,10 @@ class SpeakerGuard(private val c: Context) {
     }
     val profile = UserVoiceProfile.load(c) ?: run {
       lastDecision = "no_profile"
-      return true // graceful fallback: don't lock out; UI warns
+      return false
     }
     if (!hasRecentMatch()) {
-      if (startedAt > 0L && SystemClock.elapsedRealtime() - startedAt < 4000L) {
+      if (startedAt > 0L && SystemClock.elapsedRealtime() - startedAt < 2000L) {
         lastDecision = "warming_up"
         return true
       }
@@ -151,13 +156,18 @@ class SpeakerGuard(private val c: Context) {
     val pct = lastMatchPercent.coerceIn(0f, 100f)
     val ok = pct >= th
     lastDecision = if (ok) "accept" else "reject"
+    if (ok) lastAcceptAt = SystemClock.elapsedRealtime()
     return ok
   }
 
   fun rejectReason(): String {
     val th = UserVoiceProfile.threshold(c)
     val pct = if (lastMatchPercent >= 0f) "%.0f%%".format(lastMatchPercent) else "n/a"
-    return "Voice rejected: $pct < ${th}% threshold"
+    return when (lastDecision) {
+      "no_profile" -> "Voice rejected: no enrolled user voice profile"
+      "no_recent_match" -> "Voice rejected: $pct < ${th}% threshold (no recent match)"
+      else -> "Voice rejected: $pct < ${th}% threshold"
+    }
   }
 
   companion object {
