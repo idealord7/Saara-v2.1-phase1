@@ -667,11 +667,34 @@ class VoiceService : Service() {
   }
 
   fun onBubbleStateChanged(present: Boolean, docked: Boolean) {
-    if (!bubbleMicGateEnabled()) return
-    if (!present || docked) {
-      Bus.diag("bubble", "Bubble ${if (!present) "hidden" else "docked to edge"} — mic paused by Bubble-Visibility Mic Gating.")
-    } else {
-      Bus.diag("bubble", "Bubble visible on screen — mic restored by Bubble-Visibility Mic Gating.")
+    val visible = present && !docked
+    if (visible) {
+      // Bubble unhidden/shown on screen: immediately unmute and start active listening.
+      if (running && Bus.assistantOn) {
+        if (!has(Manifest.permission.RECORD_AUDIO)) {
+          Bus.diag("mic", "Bubble shown, but microphone permission is missing.")
+        } else if (!callActive && !enrolling) {
+          if (!micEnabled) {
+            micEnabled = true
+            Prefs.plain(this).edit().putBoolean("mic_enabled", true).apply()
+            Bus.diag("mic", "Bubble shown — microphone unmuted.")
+          }
+          // Start active capture/listening immediately when gates allow.
+          if (ready) {
+            ensureCaptureStarted()
+            if (isSaraActive) startSession()
+            else maybeStartIdleWakeEngine()
+          }
+        }
+      }
+    }
+
+    if (bubbleMicGateEnabled()) {
+      if (!visible) {
+        Bus.diag("bubble", "Bubble ${if (!present) "hidden" else "docked to edge"} — mic paused by Bubble-Visibility Mic Gating.")
+      } else {
+        Bus.diag("bubble", "Bubble visible on screen — mic restored by Bubble-Visibility Mic Gating.")
+      }
     }
     applyFeatureGates("bubble_state:${if (present) "present" else "gone"}:${if (docked) "docked" else "visible"}")
   }
