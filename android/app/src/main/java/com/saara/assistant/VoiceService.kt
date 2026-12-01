@@ -126,6 +126,17 @@ class VoiceService : Service() {
   @Volatile private var sessionId: String = ""
   @Volatile private var lastTaskNote: String = ""
 
+  // --- Tool failure/stuck guard (prevents silent infinite retry loops) ---
+  private data class ToolFailSig(val name: String, val sig: String)
+  private val toolFailCounts = HashMap<ToolFailSig, Int>()
+  @Volatile private var toolFailTurnSeq = -1
+  @Volatile private var lastFailureSpokenSig: String? = null
+  @Volatile private var lastFailureSpokenAt = 0L
+  @Volatile private var consecutiveToolFailures = 0
+  private val TOOL_FAIL_CAP = 3
+  private val TOOL_FAIL_CONSEC_CAP = 5
+  private val TOOL_FAIL_SPEAK_COOLDOWN_MS = 8_000L
+
   // --- User-only voice / speaker focus ---
   private val speakerGuard = SpeakerGuard(this)
   @Volatile private var manualVoiceBypassUntil = 0L
@@ -390,6 +401,7 @@ class VoiceService : Service() {
     pendingWakeNoPhrase = false
     pendingCommand = null
     lastTaskNote = ""
+    resetToolFailureGuard()
     main.removeCallbacks(sessionTimer)
     stopSpeaking()
     try { Db.get(this).sessionStateClear(keepSessionId = true) } catch (_: Exception) {}
@@ -902,6 +914,129 @@ class VoiceService : Service() {
     return false
   }
 
+  private fun resetToolFailureGuard() {
+    synchronized(toolFailCounts) { toolFailCounts.clear() }
+    consecutiveToolFailures = 0
+    lastFailureSpokenSig = null
+  }
+
+  private fun toolFailureSig(name: String, args: JSONObject): String {
+    return when (name) {
+      "ui_action" -> {
+        val op = args.optString("op").trim().lowercase(Locale.ROOT)
+        val target = listOf("field_index", "field_id", "field_label", "id", "text", "key", "direction")
+          .firstNotNullOfOrNull { k ->
+            val v = args.opt(k).toString().trim()
+            if (!args.has(k) || v.isBlank() || v == "null") null
+            else "$k=${v.lowercase(Locale.ROOT).take(80)}"
+          }
+          ?: listOf("x", "y", "x2", "y2").filter { args.has(it) }.joinToString(",") { k -> "$k=${args.opt(k)}" }
+        "$op|$target"
+      }
+      "device_control" -> "${args.optString("action").lowercase(Locale.ROOT)}|${args.optString("target").take(60).lowercase(Locale.ROOT)}"
+      "saara_app_control" -> args.optString("action").lowercase(Locale.ROOT)
+      else -> args.toString().take(120)
+    }
+  }
+
+  private fun isActionFailure(name: String, result: String): Boolean {
+    if (result.startsWith("ACTION_BLOCKED")) return true
+    if (result.startsWith("error") || result.startsWith("timeout")) return true
+    if (result.contains("timed out", true)) return true
+    if (result.contains("permission missing", true)) return true
+    if (name == "ui_action") {
+      val r = result.lowercase(Locale.ROOT)
+      return r.startsWith("not found") || r.startsWith("unknown op") || r.contains("screen not readable") ||
+        r.startsWith("ambiguous_field") || r.startsWith("multiple_fields") || r.startsWith("blocked_bulk") ||
+        r.contains("no editable field") || r.contains("field_index ") && r.contains("not found") ||
+        r.contains("field_id '") && r.contains("not found") || r.contains("no field matching") ||
+        r.contains("would not accept text") || r.contains("does not accept paste") ||
+        r.contains("enter is not supported") || r.contains("could not copy")
+    }
+    if (name == "device_control") {
+      val r = result.lowercase(Locale.ROOT)
+      return r.startsWith("app not found") || r.contains("not found") || r.startsWith("could not") || r.startsWith("failed")
+    }
+    return false
+  }
+
+  private fun humanActionLabel(name: String, args: JSONObject): String {
+    if (name == "ui_action") {
+      val op = args.optString("op")
+      val target = args.optString("text").ifBlank { args.optString("field_label") }.ifBlank { args.optString("label") }.ifBlank { args.optString("field_id") }.ifBlank { args.optString("id") }.ifBlank { args.optString("key") }
+      val idx = if (args.has("field_index")) "field #${args.optInt("field_index")}" else ""
+      val t = target.ifBlank { idx }.take(60)
+      return when (op) {
+        "tap_text", "tap_id", "tap_xy", "tap_key", "double_tap", "long_press" -> "tap" + if (t.isNotBlank()) " \"$t\"" else ""
+        "type", "clear_text" -> "enter text" + if (t.isNotBlank()) " in \"$t\"" else ""
+        "paste" -> "paste" + if (t.isNotBlank()) " in \"$t\"" else ""
+        "select_all", "copy_text" -> "$op" + if (t.isNotBlank()) " on \"$t\"" else ""
+        "scroll_down", "scroll_up", "swipe" -> op.replace('_', ' ')
+        "wait_text" -> "find \"$t\" on screen"
+        else -> op.replace('_', ' ') + if (t.isNotBlank()) " \"$t\"" else ""
+      }.trim()
+    }
+    if (name == "device_control") return args.optString("action").replace('_', ' ') + (args.optString("target").takeIf { it.isNotBlank() }?.let { " $it" } ?: "")
+    return name.replace('_', ' ')
+  }
+
+  private fun failureVoiceMessage(name: String, args: JSONObject, result: String): String {
+    val label = humanActionLabel(name, args)
+    val reason = when {
+      result.startsWith("not found", true) -> "I couldn't find it on the screen"
+      result.startsWith("AMBIGUOUS_FIELD", true) || result.startsWith("MULTIPLE_FIELDS", true) -> "I need to confirm which field you mean"
+      result.startsWith("BLOCKED_BULK", true) -> "I need to enter values one field at a time"
+      result.contains("screen not readable", true) -> "I can't read the screen right now"
+      result.contains("permission missing", true) -> "a required permission is missing"
+      result.contains("would not accept text", true) -> "that field did not accept the text"
+      result.contains("does not accept paste", true) -> "that field did not accept paste"
+      else -> "that action failed"
+    }
+    val detail = label.ifBlank { "that step" }
+    return "$reason for $detail. Please tell me what to do next, or I can try a different way."
+  }
+
+  private fun maybeSpeakToolFailure(name: String, args: JSONObject, result: String, count: Int, pendingVoice: MutableList<String>? = null): String {
+    val sig = "$name:${toolFailureSig(name, args)}"
+    val now = System.currentTimeMillis()
+    val shouldSpeak = count >= TOOL_FAIL_CAP && (sig != lastFailureSpokenSig || now - lastFailureSpokenAt > TOOL_FAIL_SPEAK_COOLDOWN_MS)
+    if (!shouldSpeak) return result
+    lastFailureSpokenSig = sig
+    lastFailureSpokenAt = now
+    val msg = failureVoiceMessage(name, args, result)
+    // Add clear, speakable guidance to Bus and queue voice nudge for after toolResponse.
+    Bus.add("system", "Action blocked after $count failed attempts: ${humanActionLabel(name, args)}. $msg", true)
+    pendingVoice?.add(msg)
+    return result.trimEnd() + "\n[VOICE_FEEDBACK_REQUIRED] Retry limit reached ($count/${TOOL_FAIL_CAP}). Do not retry the same action silently. Tell the user clearly: \"$msg\" Then wait for their answer or follow their guidance."
+  }
+
+  private fun maybeNudgeUserInput(name: String, args: JSONObject, result: String, pendingVoice: MutableList<String>? = null) {
+    val r = result.trim()
+    val needs = r.startsWith("CONFIRMATION REQUIRED", true) ||
+      r.startsWith("AMBIGUOUS_FIELD", true) ||
+      r.startsWith("MULTIPLE_FIELDS", true) ||
+      r.contains("Ask the user to clarify", true) ||
+      r.contains("ask the user clearly", true)
+    if (!needs) return
+    val now = System.currentTimeMillis()
+    if (now - lastFailureSpokenAt < TOOL_FAIL_SPEAK_COOLDOWN_MS) return
+    val sig = "input:${name}:${toolFailureSig(name, args)}:${r.take(60)}"
+    if (sig == lastFailureSpokenSig) return
+    lastFailureSpokenSig = sig
+    lastFailureSpokenAt = now
+    val msg = when {
+      r.startsWith("CONFIRMATION REQUIRED", true) -> {
+        val detail = r.substringAfter(":").substringBefore(" has NOT been done").substringBefore(". Ask").trim().trim('"')
+        if (detail.isNotBlank()) "I need your confirmation before I $detail. Should I go ahead?" else "I need your confirmation before continuing. Should I go ahead?"
+      }
+      r.startsWith("AMBIGUOUS_FIELD", true) || r.startsWith("MULTIPLE_FIELDS", true) || r.contains("Ask the user to clarify", true) ->
+        "I found more than one possible field. Please tell me which one you want me to use."
+      else -> "I need a bit more information before I continue. Please tell me how you'd like me to proceed."
+    }
+    Bus.add("system", "Waiting for user input: ${msg.take(140)}", true)
+    pendingVoice?.add(msg)
+  }
+
   private fun processUtterance(text: String) {
     if (text.isBlank()) return
     val cleaned = extractWakeCommand(text)?.takeIf { it.isNotBlank() } ?: text.trim()
@@ -910,16 +1045,19 @@ class VoiceService : Service() {
     if (isExplicitCloseCommand(cleaned)) {
       Bus.add("you", cleaned, true)
       TaskControl.clear(); stopSpeaking()
+      resetToolFailureGuard()
       closeSession(reason = "voice_command", announce = true)
       return
     }
     Bus.add("you", cleaned, true)
     if (TaskControl.isStop(cleaned)) {
       TaskControl.clear(); stopSpeaking()
+      resetToolFailureGuard()
       noteSession(status = "stopped_task", lastStep = "user requested stop", pending = lastTaskNote.ifBlank { "" }, lastError = "")
       Bus.add("system", "Done: Stopped current task", true)
       resetSessionTimer(); return
     }
+    resetToolFailureGuard()
     lastTaskNote = cleaned.take(220)
     noteSession(status = "active_goal", activeGoal = cleaned.take(300), lastStep = "received user request", pending = "understand and execute request", lastError = "")
     try { Db.get(this).usage("command", "turn") } catch (_: Exception) {}
@@ -1475,6 +1613,8 @@ class VoiceService : Service() {
       "REPORTING: keep execution fast and direct, but clearly report what was entered into each field as you complete them / in your final short result. " +
       "CONFIRMATION (be smart and low-friction): do NOT ask for confirmation for clear, short, reversible actions: open app, tap, scroll, type, search, copy/paste, take photo, volume, torch, calls or messages when the recipient and content are already clear. Only ask ONCE when the action is destructive or irreversible (delete, erase, remove, cancel, pay, order, book, reset, submit, logout, block, report) or when the target/content is genuinely ambiguous. If the user already told you clearly, just do it; never ask again just to repeat the same yes. After a required confirmation, finish the whole task without asking again. Read-only questions are answered immediately. " +
       "If the user says stop, wait, hold on, ruko, bas or changes their mind at any time, stop immediately, call no more action tools, and briefly acknowledge. If a tool really fails after alternatives, say briefly what failed and ask how to proceed; never pretend it worked. " +
+      "VOICE FAILURE FEEDBACK (critical): when a tool result contains VOICE_FEEDBACK_REQUIRED, ACTION_BLOCKED, or says retry limit reached / not found after retries / could not find / field did not accept, you MUST speak a clear, concise voice message explaining what failed and where (which button/field/screen/action), and ask the user how to proceed or whether to retry or guide you manually. Do not silently retry the same failed action. " +
+      "MID-TASK USER INPUT: during multi-step tasks, speak and prompt the user only when blocked, when clarification/missing details/confirmation is needed (ambiguous field/party/item, new rule/mapping needed, or before committing/saving a financial/write action), or when reporting an error. Avoid unnecessary chatter on routine steps. When the task is complete, give one concise voice summary of the outcome. " +
       "CLIPBOARD: use ui_action copy_text to copy given text (or the selected text), select_all, and paste. Use copy/paste for fields that reject typing. " +
       "CALLS: incoming calls are announced locally by the app; caller details are never sent to Gemini. Answer or reject when the user's instruction is clear. " +
       "Ask only when information is truly missing (which of two contacts, what text to write). " +
@@ -1581,19 +1721,62 @@ class VoiceService : Service() {
           armScreenAuto(300_000L); resetSessionTimerIfActive()
           Bus.setStatus("Executing")
           val out = JSONArray()
+          val pendingVoice = ArrayList<String>()
           for (i in 0 until calls.length()) {
             val c = calls.getJSONObject(i)
             val name = c.getString("name"); val args = c.optJSONObject("args") ?: JSONObject()
             noteSession(status = "executing", activeGoal = lastTaskNote, lastStep = "running $name", pending = "complete $name and continue task")
             Bus.diag("tool", "$name $args")
-            val r = Tools.run(this, name, args)
+            val sig = ToolFailSig(name, toolFailureSig(name, args))
+            val priorFails = synchronized(toolFailCounts) { toolFailCounts[sig] ?: 0 }
+            val r = if (priorFails >= TOOL_FAIL_CAP && (name == "ui_action" || name == "device_control")) {
+              val msg = failureVoiceMessage(name, args, "not found")
+              val blocked = "ACTION_BLOCKED: Same action failed $priorFails times. $msg Do not retry the same action. Explain the issue to the user and ask how to proceed, or try a clearly different approach if the user asked."
+              Bus.diag("tool", "→ blocked by retry cap: $sig")
+              Bus.add("system", "Blocked repeated action: ${humanActionLabel(name, args)} ($priorFails failed attempts).", true)
+              maybeSpeakToolFailure(name, args, blocked, priorFails, pendingVoice)
+            } else {
+              Tools.run(this, name, args)
+            }
             Bus.diag("tool", "→ $r")
             toolSummary(name, args, r)?.let { Bus.add("system", it, true) }
-            val failed = r.startsWith("error") || r.startsWith("timeout") || r.contains("permission missing", true)
-            noteSession(status = if (failed) "task_error" else "executing", activeGoal = lastTaskNote, lastStep = "$name: ${r.take(120)}", pending = if (failed) "retry or adapt after $name failure" else "continue task after $name", lastError = if (failed) r.take(200) else "")
-            out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, r))))
+            val alreadyBlocked = r.startsWith("ACTION_BLOCKED")
+            val failed = isActionFailure(name, r)
+            if (failed) {
+              val count = if (alreadyBlocked) synchronized(toolFailCounts) { toolFailCounts[sig] ?: TOOL_FAIL_CAP }
+              else synchronized(toolFailCounts) { val n = (toolFailCounts[sig] ?: 0) + 1; toolFailCounts[sig] = n; n }
+              if (!alreadyBlocked) consecutiveToolFailures++
+              var rr = if (alreadyBlocked) r else maybeSpeakToolFailure(name, args, r, count, pendingVoice)
+              if (!rr.contains("VOICE_FEEDBACK_REQUIRED") && consecutiveToolFailures >= TOOL_FAIL_CONSEC_CAP && consecutiveToolFailures % TOOL_FAIL_CONSEC_CAP == 0) {
+                val msg = "I'm running into repeated issues completing this step. ${failureVoiceMessage(name, args, r)}"
+                Bus.add("system", "Repeated failures: $consecutiveToolFailures. Asking user for guidance.", true)
+                pendingVoice.add(msg)
+                rr = rr.trimEnd() + "\n[VOICE_FEEDBACK_REQUIRED] Multiple actions have failed ($consecutiveToolFailures in a row). Stop retrying blindly. Explain what's failing and ask the user how to proceed."
+              }
+              maybeNudgeUserInput(name, args, rr, pendingVoice)
+              noteSession(status = "task_error", activeGoal = lastTaskNote, lastStep = "$name: ${rr.take(120)}", pending = "ask user or try different approach after $name failure", lastError = rr.take(200))
+              out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, rr))))
+            } else {
+              synchronized(toolFailCounts) { toolFailCounts.remove(sig) }
+              val hardFail = r.startsWith("error") || r.startsWith("timeout") || r.contains("timed out", true) || r.contains("permission missing", true)
+              if (hardFail) consecutiveToolFailures++ else consecutiveToolFailures = 0
+              var rr = r
+              if (hardFail && consecutiveToolFailures >= TOOL_FAIL_CONSEC_CAP && consecutiveToolFailures % TOOL_FAIL_CONSEC_CAP == 0) {
+                val msg = "I'm running into repeated issues completing this step. ${failureVoiceMessage(name, args, r)}"
+                Bus.add("system", "Repeated failures: $consecutiveToolFailures. Asking user for guidance.", true)
+                pendingVoice.add(msg)
+                rr = r.trimEnd() + "\n[VOICE_FEEDBACK_REQUIRED] Multiple actions have failed ($consecutiveToolFailures in a row). Stop retrying blindly. Explain what's failing and ask the user how to proceed."
+              }
+              maybeNudgeUserInput(name, args, rr, pendingVoice)
+              noteSession(status = if (hardFail) "task_error" else "executing", activeGoal = lastTaskNote, lastStep = "$name: ${rr.take(120)}", pending = if (hardFail) "retry or adapt after $name failure" else "continue task after $name", lastError = if (hardFail) rr.take(200) else "")
+              out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, rr))))
+            }
           }
           ws?.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", out)).toString())
+          if (pendingVoice.isNotEmpty()) {
+            val voiceMsg = pendingVoice.last().take(280)
+            try { tellModel("[System - speak to user now, concise] $voiceMsg") } catch (_: Exception) {}
+          }
           Bus.setStatus(if (isSaraActive) "Listening" else "Listening for wake phrase")
         }.start()
       }
