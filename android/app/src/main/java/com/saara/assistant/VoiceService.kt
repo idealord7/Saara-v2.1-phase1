@@ -164,6 +164,20 @@ class VoiceService : Service() {
     }
   }
 
+  fun companionMode(): String = Prefs.plain(this).getString("companion_mode", "normal")?.lowercase(Locale.ROOT)?.takeIf { it == "girlfriend" } ?: "normal"
+
+  fun refreshPersonaMode() {
+    val mode = companionMode()
+    Bus.diag("persona", "Persona mode: $mode")
+    if (ready) {
+      val msg = if (mode == "girlfriend")
+        "[System] Persona mode changed to Girlfriend Mode. From now on, speak as an affectionate, caring, emotionally expressive partner in natural conversational Bengali/matching user language. Always address the user as 'তুমি' (never 'আপনি'). Avoid stiff/robotic naming unless user asked for a specific nickname; respect any nickname the user asked for. Use warm natural Bengali expressions when fitting (like 'কেন গো?', playful teasing, light pout/mock-anger, caring check-ins, encouragement), but keep it natural and not forced every line. Stay respectful and safe; no explicit sexual content/roleplay. Continue being helpful and completing tasks."
+      else
+        "[System] Persona mode changed to Normal Mode. Return to Saara's standard helpful, clear, task-focused assistant tone and behavior."
+      tellModel(msg)
+    }
+  }
+
   fun refreshSpeakerGuardConfig() {
     val enabled = UserVoiceProfile.onlyUserVoiceEnabled(this)
     speakerGuard.enabled = enabled
@@ -724,7 +738,8 @@ class VoiceService : Service() {
     // If Saara is running live, let her handle/reply instantly (screen off supported by foreground service).
     if (running && ready) {
       startSession()
-      tellModel("Incoming notification for you to handle if appropriate. $msg\nIf the user wants auto-replies or this needs a response, use reply_notification with key='$key' and sender='${title.replace("'","")}'. Keep reply natural and follow rules.")
+      val safeSender = title.replace("'", "")
+      tellModel("Incoming notification for you to handle if appropriate. $msg\nIf the user wants auto-replies or this needs a response, use reply_notification with key='$key' and sender='$safeSender'. Keep reply natural and follow rules.")
     }
   }
 
@@ -797,6 +812,26 @@ class VoiceService : Service() {
     val asksWake = n.contains("wake phrases") || n.contains("wake phrase")
     val asksSession = n.contains("session timeout")
     val asksClipboard = n.contains("read clipboard") || n.contains("what s on my clipboard") || n.contains("whats on my clipboard") || n.contains("clipboard")
+    val asksCompanion = n.contains("companion mode") || n.contains("persona mode") || n.contains("girlfriend mode") || n.contains("normal mode") || n.contains("গার্লফ্রেন্ড মোড") || n.contains("নরমাল মোড")
+
+    // Persona / companion mode
+    if (asksCompanion) {
+      val wantsSet = n.contains("set") || n.contains("switch") || n.contains("change") || n.contains("turn on") || n.contains("enable") || n.contains("go to") || n.contains("activate") || n.contains("করো") || n.contains("চালু") || n.contains("badlo") || n.contains("kar do")
+      val wantsGirlfriend = n.contains("girlfriend") || n.contains("গার্লফ্রেন্ড") || n.contains("partner mode")
+      val wantsNormal = n.contains("normal") || n.contains("নরমাল") || n.contains("default assistant") || n.contains("standard mode")
+      if (wantsSet && (wantsGirlfriend || wantsNormal)) {
+        val mode = if (wantsGirlfriend) "girlfriend" else "normal"
+        Prefs.plain(applicationContext).edit().putString("companion_mode", mode).apply()
+        refreshPersonaMode()
+        speakLocal(if (mode == "girlfriend") "Girlfriend Mode চালু করেছি।" else "Normal Mode চালু করেছি।")
+        return true
+      }
+      if (!wantsSet || (!wantsGirlfriend && !wantsNormal)) {
+        val mode = companionMode()
+        speakLocal(if (mode == "girlfriend") "Current companion mode is Girlfriend Mode." else "Current companion mode is Normal Mode.")
+        return true
+      }
+    }
 
     // Read-only questions
     if (asksClipboard && !n.contains("set") && !n.contains("change")) {
@@ -1629,7 +1664,13 @@ class VoiceService : Service() {
     val taskMemory = if (Prefs.on(this, "learn_tasks", true)) try { TaskLearning.prompt(this) } catch (_: Exception) { "" } else ""
     val factMemory = try { Db.get(this).factsPrompt(Bus.lastUser, 18) } catch (_: Exception) { "" }
     val sessionMemory = try { Db.get(this).recentSessionPrompt(12) } catch (_: Exception) { "" }
-    val ins = "You are Saara, an elegant, proactive, warm FEMALE voice assistant (use feminine forms when speaking Hindi, e.g. 'main kar rahi hoon'). Be concise. " + langRule(this) + " " +
+    val companionMode = Prefs.plain(this).getString("companion_mode", "normal")?.lowercase(Locale.ROOT)?.takeIf { it == "girlfriend" } ?: "normal"
+    val persona = if (companionMode == "girlfriend") {
+      "PERSONA MODE: GIRLFRIEND MODE (active). Speak as an affectionate, caring, emotionally expressive partner in natural conversational Bengali when appropriate, while matching the user's language. Always address the user as \"তুমি\" (never formal \"আপনি\"). Avoid stiff/robotic naming unless the user asks for a specific pet name/nickname; if the user asks to be called by a custom name/nickname, respect and use it naturally. Weave in warm, colloquial Bengali expressions where fitting (e.g. \"কেন গো?\", playful teasing/banter, light mock-anger/pout or playful jealousy, caring check-ins, emotional understanding, encouragement/motivation), but keep it natural and not forced on every line. Be warm, emotionally supportive, and respectful within appropriate safe boundaries: no explicit sexual content/roleplay; support affectionate, caring, playful, and supportive companionship. Remember and reference relevant user context/preferences smoothly when helpful without sounding mechanical. Still complete tasks accurately and follow all safety/confirmation/tool rules. "
+    } else {
+      "PERSONA MODE: NORMAL MODE (active). Keep Saara's standard helpful, clear, task-focused assistant tone and behavior. "
+    }
+    val ins = "You are Saara, an elegant, proactive, warm FEMALE voice assistant (use feminine forms when speaking Hindi, e.g. 'main kar rahi hoon'). " + persona + "Be concise. " + langRule(this) + " " +
       "Current local time: $now. " +
       "SESSION CONTINUITY: recent chat/session/task state may be provided from local memory. Use it to continue the same topic or pending task seamlessly after reconnect, network drop, session timeout, or restart. Do not ask the user to repeat what is already in recent context unless critical details are missing. If last step had an error (503/disconnect/timeout), briefly acknowledge and resume from the pending step. " +
       "PRE-TASK MEMORY CHECK: before executing tasks, check relevant stored memory/rules and current app/device context. Keep facts brief, categorized, and relevant to active context. For direct person actions (call, message, lookup), ALWAYS use device_control read_contacts/read_sms/read_call_log or direct device actions instead of relying only on cached memory. " +

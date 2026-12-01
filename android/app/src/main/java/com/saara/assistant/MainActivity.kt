@@ -75,7 +75,7 @@ class MainActivity : AppCompatActivity() {
   private var settingsSearchQuery = ""
   private var settingsCategory = "All"
   private var wakePhrasesCollapsed = true
-  private val settingsCategoryOrder = listOf("All", "Voice & Wake", "AI & Models", "Auto-Reply & Rules", "Screen & Overlay", "Memory & System")
+  private val settingsCategoryOrder = listOf("All", "Persona & Companion", "Voice & Wake", "AI & Models", "Auto-Reply & Rules", "Screen & Overlay", "Memory & System")
   private val settingsCategoryChips = LinkedHashMap<String, TextView>()
   private val shown = HashMap<Long, TextView>()
   private var lastId = 0L
@@ -540,6 +540,53 @@ class MainActivity : AppCompatActivity() {
         pc.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(8) })
         pc.addView(status)
         addSettingsUpdater { paint() }
+      }
+    ))
+
+    addCategory("Persona & Companion", "Persona & Companion", "Switch Saara between Normal assistant mode and Girlfriend companion mode.", listOf(
+      arrayOf("persona companion mode normal girlfriend boyfriend partner tone style तुम তুমি affectionate caring", "persona", "companion", "girlfriend", "normal", "mode") to { r ->
+        val pc = card(r)
+        pc.addView(tv("Persona / Companion Mode", 16f, bold = true))
+        pc.addView(tv("Choose how Saara talks to you. Normal Mode keeps the standard helpful assistant tone. Girlfriend Mode makes Saara warm, affectionate, caring, and playful while staying respectful and safe.", 12f, SUB))
+        val status = tv("", 13f, TXT, true)
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+        fun currentMode() = Prefs.plain(this).getString("companion_mode", "normal") ?: "normal"
+        fun paint() {
+          val m = currentMode()
+          status.text = "Current mode: ${if (m == "girlfriend") "Girlfriend Mode" else "Normal Mode"}"
+          for (i in 0 until row.childCount) {
+            val b = row.getChildAt(i) as? TextView ?: continue
+            val key = b.tag as? String ?: continue
+            val sel = key == m
+            b.background = bg(if (sel) ACC2 else SURF2, 18)
+            b.setTextColor(if (sel) Color.WHITE else TXT)
+          }
+        }
+        listOf("normal" to "Normal Mode", "girlfriend" to "Girlfriend Mode").forEach { (k, label) ->
+          val b = tv(label, 13f, Color.WHITE, true)
+          b.tag = k
+          b.gravity = Gravity.CENTER
+          b.setPadding(dp(14), dp(10), dp(14), dp(10))
+          b.setOnClickListener {
+            val old = currentMode()
+            if (old == k) return@setOnClickListener
+            Prefs.plain(this).edit().putString("companion_mode", k).apply()
+            paint()
+            Bus.add("system", "Persona mode: ${if (k == "girlfriend") "Girlfriend Mode" else "Normal Mode"}", true)
+            toast(if (k == "girlfriend") "Girlfriend Mode enabled" else "Normal Mode enabled")
+            VoiceService.instance?.let { vs ->
+              try { vs.refreshPersonaMode() } catch (_: Exception) {}
+            }
+          }
+          val lp = LinearLayout.LayoutParams(0, -2, 1f); lp.rightMargin = dp(8)
+          row.addView(b, lp)
+        }
+        (row.getChildAt(row.childCount - 1)?.layoutParams as? LinearLayout.LayoutParams)?.rightMargin = 0
+        pc.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        pc.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(6) })
+        pc.addView(tv("Girlfriend Mode uses an affectionate, caring, playful Bengali companion style (addresses you as “তুমি”, respects your preferred name/nickname) while keeping boundaries safe and respectful.", 12f, SUB))
+        addSettingsUpdater { paint() }
+        paint()
       }
     ))
 
