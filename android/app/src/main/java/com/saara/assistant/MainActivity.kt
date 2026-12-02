@@ -547,7 +547,7 @@ class MainActivity : AppCompatActivity() {
       arrayOf("persona companion mode normal girlfriend boyfriend partner tone style तुम তুমি affectionate caring", "persona", "companion", "girlfriend", "normal", "mode") to { r ->
         val pc = card(r)
         pc.addView(tv("Persona / Companion Mode", 16f, bold = true))
-        pc.addView(tv("Choose how Saara talks to you. Normal Mode keeps the standard helpful assistant tone. Girlfriend Mode makes Saara warm, affectionate, caring, and playful while staying respectful and safe.", 12f, SUB))
+        pc.addView(tv("Choose how Saara talks to you. Normal Mode keeps the standard helpful assistant tone. Girlfriend Mode makes Saara behave like a real girlfriend/romantic partner: loving, caring, playful, teasing, sometimes lightly jealous/mock-angry, using 'তুমি' and natural Bengali expressions like 'কেন গো?' while staying respectful and safe.", 12f, SUB))
         val status = tv("", 13f, TXT, true)
         val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
         fun currentMode() = Prefs.plain(this).getString("companion_mode", "normal") ?: "normal"
@@ -584,7 +584,7 @@ class MainActivity : AppCompatActivity() {
         (row.getChildAt(row.childCount - 1)?.layoutParams as? LinearLayout.LayoutParams)?.rightMargin = 0
         pc.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         pc.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(6) })
-        pc.addView(tv("Girlfriend Mode uses an affectionate, caring, playful Bengali companion style (addresses you as “তুমি”, respects your preferred name/nickname) while keeping boundaries safe and respectful.", 12f, SUB))
+        pc.addView(tv("Girlfriend Mode uses a natural Indian Bengali girlfriend style: always “তুমি”, no “আপনি”, uses expressions like “কেন গো?”, avoids calling you by name unless you ask for a nickname, and behaves loving/caring/playful/teasing with light jealousy/mock-anger while staying respectful and safe (no explicit sexual content/roleplay).", 12f, SUB))
 
         fun voiceForMode(mode: String): String {
           val p = Prefs.plain(this)
