@@ -680,10 +680,12 @@ class VoiceService : Service() {
             Bus.diag("mic", "Bubble shown — microphone unmuted.")
           }
           // Start active capture/listening immediately when gates allow.
-          if (ready) {
-            ensureCaptureStarted()
-            if (isSaraActive) startSession()
-            else maybeStartIdleWakeEngine()
+          ensureCaptureStarted()
+          if (isSaraActive) {
+            if (ready) startSession() else Bus.setStatus("Listening")
+          } else {
+            maybeStartIdleWakeEngine()
+            if (!captureRunning) Bus.setStatus(if (ready) "Connected · listening" else "Listening for wake phrase")
           }
         }
       }
