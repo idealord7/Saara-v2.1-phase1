@@ -90,7 +90,24 @@ class MainActivity : AppCompatActivity() {
   private var camFront = false
   private var photoCaptureUri: Uri? = null
   private var guideCaptureUri: Uri? = null
+  private var pendingDictation = false
   private var lastToggle = 0L
+
+  private data class PendingAttachment(
+    val kind: String, // image, pdf, file, url
+    val name: String,
+    val uri: Uri? = null,
+    val url: String? = null,
+    val mime: String? = null
+  )
+  private val pendingAttachments = ArrayList<PendingAttachment>()
+  private var attachmentsRow: LinearLayout? = null
+  private var composerInput: EditText? = null
+  private var composerSendBtn: TextView? = null
+  private var composerDictateBtn: TextView? = null
+  @Volatile private var activeChatReference: String = ""
+  @Volatile private var lastChatReferenceTitle: String = ""
+  private var lastChatReferenceAtts: List<PendingAttachment> = emptyList()
   private val fetchedModels = ArrayList<String>()
   // Contact provider I/O must never run on Android's main/UI thread.
   private val contactsExecutor = Executors.newSingleThreadExecutor()
@@ -281,71 +298,470 @@ class MainActivity : AppCompatActivity() {
     val big = ImageView(this); big.setImageResource(R.drawable.logo_full); big.alpha = 0.95f
     e.addView(big, LinearLayout.LayoutParams(dp(200), dp(200)))
     val hi = tv("Hi, I'm Saara", 22f, bold = true); hi.gravity = Gravity.CENTER; e.addView(hi)
-    val sub = tv("Tap Start to connect Gemini. Say \"Hey Sara\" or \"سارا\" to activate; then speak your commands.", 13f, SUB); sub.gravity = Gravity.CENTER; sub.setPadding(dp(24), dp(6), dp(24), 0); e.addView(sub)
+    val sub = tv("Tap Start to connect. Use + to attach files/links, the mic to dictate, and send to chat.", 13f, SUB); sub.gravity = Gravity.CENTER; sub.setPadding(dp(24), dp(6), dp(24), 0); e.addView(sub)
     fr.addView(e, FrameLayout.LayoutParams(-1, -1))
     box.addView(fr, LinearLayout.LayoutParams(-1, 0, 1f))
 
-    // share / mic chips
-    val chips = LinearLayout(this); chips.setPadding(dp(12), dp(4), dp(12), dp(4))
-    muteChip = chip("🎤 Mic: ON") { VoiceService.instance?.toggleMic() ?: toast("Tap Start first to connect Saara") }
-    camChip = chip("📷 Camera") { openCameraVision() }
-    photoChip = chip("🖼 Photo") { pickPhotoForChat() }
-    val teachChip = chip("📚 Teach") { showLearnGuideDialog() }
-    flipChip = chip("🔄") { camFront = !camFront; startService(svc("CAM_START").putExtra("front", camFront)) }
-    screenChip = chip("🖥 Screen") { toggleScreen() }
-    for (c in listOf(muteChip, camChip, photoChip, teachChip, flipChip, screenChip)) { val lp = LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(8); chips.addView(c, lp) }
-    val hs = HorizontalScrollView(this); hs.isHorizontalScrollBarEnabled = false; hs.addView(chips)
-    box.addView(hs)
+    // Hidden legacy chip refs so existing refresh() calls remain safe.
+    muteChip = TextView(this); camChip = TextView(this); photoChip = TextView(this); flipChip = TextView(this); screenChip = TextView(this)
+    listOf(muteChip, camChip, photoChip, flipChip, screenChip).forEach { it.visibility = View.GONE }
 
-    // input pill
-    val ir = LinearLayout(this); ir.gravity = Gravity.CENTER_VERTICAL; ir.setPadding(dp(12), dp(4), dp(12), dp(10))
-    val input = edit("Message Saara…"); input.maxLines = 4; input.background = bg(SURF2, 26); input.setPadding(dp(18), dp(10), dp(18), dp(10))
-    input.imeOptions = EditorInfo.IME_ACTION_SEND; input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-    val send = tv("➤", 20f, Color.WHITE, true); send.gravity = Gravity.CENTER; send.background = bg(ACC2, 24)
-    val doSend = {
-      val t = input.text.toString().trim()
-      if (t.isNotEmpty()) {
-        val s = VoiceService.instance
-        val url = extractHttpUrl(t)
-        val wantsLearn = t.lowercase().contains("learn") || t.lowercase().contains("teach") || t.lowercase().contains("guide") || t.lowercase().contains("follow")
-        if (url != null && (wantsLearn || s == null)) {
-          input.text.clear()
-          if (wantsLearn) {
-            startGuideIngestFromUrl(url, t)
-          } else {
-            AlertDialog.Builder(this).setTitle("Use this link")
-              .setMessage(url.take(300))
-              .setPositiveButton("Learn guide") { _, _ -> startGuideIngestFromUrl(url, t) }
-              .setNeutralButton("Fetch & save source") { _, _ -> fetchAndSaveUrl(url) }
-              .setNegativeButton("Cancel", null).show()
-          }
-        } else if (url != null) {
-          // Has URL but also may be a command; ask.
-          input.text.clear()
-          AlertDialog.Builder(this).setTitle("Link detected")
-            .setMessage(url.take(300))
-            .setPositiveButton("Learn guide") { _, _ -> startGuideIngestFromUrl(url, t) }
-            .setNeutralButton("Fetch & save source") { _, _ -> fetchAndSaveUrl(url) }
-            .setNegativeButton("Send to Saara") { _, _ -> VoiceService.instance?.sendText(t) ?: toast("Tap Start first") }
-            .show()
-        } else {
-          if (s == null) toast("Tap Start first")
-          else { s.sendText(t); input.text.clear() }
-        }
-      }
-    }
-    send.setOnClickListener { doSend() }
-    input.setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEND) { doSend(); true } else false }
-    ir.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-    val slp = LinearLayout.LayoutParams(dp(48), dp(48)); slp.leftMargin = dp(8); ir.addView(send, slp)
-    box.addView(ir)
+    // Pending attachment preview row (shown only when attachments exist)
+    val attachRow = LinearLayout(this); attachRow.orientation = LinearLayout.HORIZONTAL
+    attachRow.setPadding(dp(12), dp(4), dp(12), dp(0)); attachRow.visibility = View.GONE
+    attachmentsRow = attachRow
+    val attachScroll = HorizontalScrollView(this); attachScroll.isHorizontalScrollBarEnabled = false; attachScroll.addView(attachRow)
+    box.addView(attachScroll, LinearLayout.LayoutParams(-1, -2))
+
+    // Gemini-style bottom composer
+    val composerWrap = LinearLayout(this); composerWrap.orientation = LinearLayout.HORIZONTAL; composerWrap.gravity = Gravity.BOTTOM
+    composerWrap.setPadding(dp(10), dp(6), dp(10), dp(10))
+
+    val plusBtn = tv("+", 24f, TXT, true); plusBtn.gravity = Gravity.CENTER; plusBtn.background = bg(SURF2, 24)
+    plusBtn.setPadding(0, 0, 0, dp(2))
+    plusBtn.setOnClickListener { showAttachSheet() }
+    val plusLp = LinearLayout.LayoutParams(dp(44), dp(44)); plusLp.gravity = Gravity.BOTTOM; plusLp.rightMargin = dp(8)
+    composerWrap.addView(plusBtn, plusLp)
+
+    val inputPill = LinearLayout(this); inputPill.orientation = LinearLayout.HORIZONTAL; inputPill.gravity = Gravity.CENTER_VERTICAL
+    inputPill.background = bg(SURF2, 26); inputPill.setPadding(dp(14), dp(4), dp(6), dp(4))
+    val input = edit("Message Saara..."); input.maxLines = 6; input.minLines = 1
+    input.background = null; input.setPadding(dp(4), dp(8), dp(4), dp(8))
+    input.imeOptions = EditorInfo.IME_ACTION_SEND
+    input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+    composerInput = input
+    inputPill.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+
+    val dictate = tv("🎙", 18f, TXT); dictate.gravity = Gravity.CENTER; dictate.background = bg(SURF, 20)
+    dictate.setPadding(dp(8), dp(8), dp(8), dp(8))
+    dictate.setOnClickListener { startDictation() }
+    composerDictateBtn = dictate
+    val dictateLp = LinearLayout.LayoutParams(dp(40), dp(40)); dictateLp.leftMargin = dp(4); dictateLp.gravity = Gravity.BOTTOM
+    inputPill.addView(dictate, dictateLp)
+
+    val send = tv("➤", 18f, Color.WHITE, true); send.gravity = Gravity.CENTER; send.background = bg(ACC2, 22)
+    send.setOnClickListener { handleComposerPrimaryAction() }
+    composerSendBtn = send
+    val sendLp = LinearLayout.LayoutParams(dp(40), dp(40)); sendLp.leftMargin = dp(6); sendLp.gravity = Gravity.BOTTOM
+    inputPill.addView(send, sendLp)
+
+    composerWrap.addView(inputPill, LinearLayout.LayoutParams(0, -2, 1f))
+    box.addView(composerWrap)
+
+    input.addTextChangedListener(object : android.text.TextWatcher {
+      override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+      override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { updateComposerButtons() }
+      override fun afterTextChanged(s: android.text.Editable?) {}
+    })
+    input.setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_SEND) { handleComposerPrimaryAction(); true } else false }
+    updateComposerButtons()
     return box
   }
 
-  private fun fmt(m: Msg): String {
-    val body = when (m.role) { "tool" -> "⚙ " + m.text.take(180); else -> m.text }
+  private fun updateComposerButtons() {
+    val hasText = composerInput?.text?.toString()?.trim()?.isNotEmpty() == true
+    val hasAtt = pendingAttachments.isNotEmpty()
+    val send = composerSendBtn ?: return
+    if (hasText || hasAtt) {
+      send.text = "➤"; send.background = bg(ACC2, 22); send.setTextColor(Color.WHITE)
+    } else {
+      val micOn = VoiceService.instance?.isMicOn() ?: false
+      send.text = if (micOn) "●" else "🎤"
+      send.background = bg(if (micOn) ACC2 else SURF, 22)
+      send.setTextColor(Color.WHITE)
+    }
+  }
+
+  private fun handleComposerPrimaryAction() {
+    val text = composerInput?.text?.toString()?.trim().orEmpty()
+    val hasAtt = pendingAttachments.isNotEmpty()
+    if (text.isNotEmpty() || hasAtt) {
+      sendComposerMessage()
+    } else {
+      // Live voice / mic toggle when empty
+      VoiceService.instance?.toggleMic() ?: toast("Tap Start first to connect Saara")
+      updateComposerButtons()
+    }
+  }
+
+  private fun renderPendingAttachments() {
+    val row = attachmentsRow ?: return
+    row.removeAllViews()
+    row.visibility = if (pendingAttachments.isEmpty()) View.GONE else View.VISIBLE
+    for ((idx, att) in pendingAttachments.withIndex()) {
+      val chip = LinearLayout(this); chip.orientation = LinearLayout.HORIZONTAL; chip.gravity = Gravity.CENTER_VERTICAL
+      chip.background = bg(SURF2, 16); chip.setPadding(dp(10), dp(8), dp(8), dp(8))
+      val icon = when (att.kind) { "image" -> "🖼"; "pdf" -> "📄"; "url" -> "🔗"; else -> "📎" }
+      chip.addView(tv("$icon ${att.name.take(28)}", 12f, TXT))
+      val x = tv(" ✕", 12f, SUB); x.setPadding(dp(6), 0, 0, 0)
+      x.setOnClickListener { pendingAttachments.removeAt(idx); renderPendingAttachments(); updateComposerButtons() }
+      chip.addView(x)
+      val lp = LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(8); lp.bottomMargin = dp(4)
+      row.addView(chip, lp)
+    }
+  }
+
+  private fun addPendingAttachment(att: PendingAttachment) {
+    pendingAttachments.add(att)
+    renderPendingAttachments()
+    updateComposerButtons()
+    toast("Attached: ${att.name.take(60)}")
+  }
+
+  private fun showAttachSheet() {
+    val root = LinearLayout(this); root.orientation = LinearLayout.VERTICAL; root.setBackgroundColor(SURF)
+    root.setPadding(dp(18), dp(16), dp(18), dp(20))
+    root.addView(tv("Add to chat", 18f, TXT, true))
+    root.addView(tv("Attach a reference, or choose a Saara action.", 12f, SUB))
+    fun row(icon: String, title: String, subtitle: String, onClick: () -> Unit) {
+      val r = LinearLayout(this); r.orientation = LinearLayout.HORIZONTAL; r.gravity = Gravity.CENTER_VERTICAL
+      r.setPadding(dp(6), dp(12), dp(6), dp(12))
+      r.addView(tv(icon, 20f, TXT), LinearLayout.LayoutParams(dp(36), -2))
+      val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL
+      col.addView(tv(title, 15f, TXT, true)); col.addView(tv(subtitle, 11f, SUB))
+      r.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+      r.setOnClickListener { onClick() }
+      root.addView(r)
+    }
+    val d = android.app.Dialog(this)
+    row("📷", "Camera", "Capture photo for chat reference / Camera Vision") { d.dismiss(); showCameraAttachOptions() }
+    row("🖼", "Photos", "Pick image from gallery") { d.dismiss(); pickPhotoForChat() }
+    row("📄", "Files / PDF", "Pick PDF or readable document") { d.dismiss(); pickFileForChat() }
+    row("🔗", "Add URL / Link", "Paste web, YouTube, or Instagram link") { d.dismiss(); showAddUrlDialog() }
+    row("📚", "Teach / Save as Guide", "Learn and save instructions into Learning") { d.dismiss(); showLearnGuideDialog() }
+    val screenLabel = if (Bus.screenOn) "Turn off screen sharing" else "Turn on screen sharing"
+    row("🖥", "Screen Share", screenLabel) { d.dismiss(); toggleScreen() }
+    d.setContentView(root)
+    d.window?.setBackgroundDrawable(bg(SURF, 24))
+    d.window?.setLayout(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+    d.window?.setGravity(Gravity.BOTTOM)
+    d.show()
+  }
+
+  private fun showCameraAttachOptions() {
+    val options = arrayOf("Capture photo for chat", "Open Camera Vision")
+    AlertDialog.Builder(this).setTitle("Camera").setItems(options) { _, which ->
+      when (which) { 0 -> capturePhotoForChat(); 1 -> openCameraVision() }
+    }.setNegativeButton("Cancel", null).show()
+  }
+
+  @Suppress("DEPRECATION")
+  private fun pickFileForChat() {
+    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+    i.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "text/plain", "text/*", "text/csv", "application/json", "application/xml", "text/html"))
+    try { startActivityForResult(i, 23) } catch (_: Exception) { toast("Cannot open file picker") }
+  }
+
+  private fun showAddUrlDialog() {
+    val input = edit("Paste web / YouTube / Instagram URL")
+    input.setSingleLine(true)
+    AlertDialog.Builder(this).setTitle("Add URL / Link").setView(input)
+      .setPositiveButton("Attach") { _, _ ->
+        val raw = input.text.toString().trim()
+        val url = extractHttpUrl(raw) ?: raw
+        if (!url.startsWith("http://") && !url.startsWith("https://")) toast("Enter a valid URL")
+        else addPendingAttachment(PendingAttachment(kind = if (GuideIngestor.isVideoUrl(url)) "url" else "url", name = url.take(60), url = url, mime = "text/uri-list"))
+      }
+      .setNeutralButton("Learn as guide") { _, _ ->
+        val raw = input.text.toString().trim(); val url = extractHttpUrl(raw) ?: raw
+        if (!url.startsWith("http://") && !url.startsWith("https://")) toast("Enter a valid URL") else startGuideIngestFromUrl(url)
+      }
+      .setNegativeButton("Cancel", null).show()
+  }
+
+  private fun startDictation() {
+    val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+    i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    i.putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+    i.putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Speak your message for Saara")
+    try { startActivityForResult(i, 41) } catch (_: Exception) { toast("Voice dictation is not available on this device.") }
+  }
+
+  private fun sendComposerMessage() {
+    val text = composerInput?.text?.toString()?.trim().orEmpty()
+    val atts = ArrayList(pendingAttachments)
+    if (text.isEmpty() && atts.isEmpty()) return
+
+    // If user typed a URL with no attachment and explicitly asked to learn, keep explicit learn flow.
+    val typedUrl = if (atts.isEmpty()) extractHttpUrl(text) else null
+    val wantsLearn = text.lowercase().contains("learn this") || text.lowercase().contains("teach this") || text.lowercase().contains("save as guide")
+    if (typedUrl != null && wantsLearn) {
+      composerInput?.text?.clear()
+      startGuideIngestFromUrl(typedUrl, text)
+      return
+    }
+
+    // Build display message for chat (summary-first reference workflow)
+    val display = buildString {
+      if (atts.isNotEmpty()) {
+        atts.forEach { a -> append("[[att:${a.kind}|${a.name.replace("|","/").replace("]]", "") }|${(a.url ?: a.uri?.toString() ?: "").replace("|","%7C").replace("]]", "")}]]\n") }
+      }
+      if (text.isNotEmpty()) append(text)
+      else append("Please review this attachment and summarize key details/instructions.")
+    }.trim()
+
+    // Show in chat as user message
+    Bus.add("you", display, true)
+    composerInput?.text?.clear()
+    pendingAttachments.clear()
+    renderPendingAttachments()
+    updateComposerButtons()
+
+    // Process attachments as active references (summary-first, NO auto-save to Learning)
+    if (atts.isNotEmpty()) {
+      processChatAttachments(atts, text)
+      return
+    }
+
+    // Plain text / URL-as-reference
+    if (typedUrl != null) {
+      val att = PendingAttachment(kind = if (GuideIngestor.isVideoUrl(typedUrl)) "url" else "url", name = typedUrl.take(60), url = typedUrl, mime = "text/uri-list")
+      processChatAttachments(listOf(att), text)
+      return
+    }
+
+    // Explicit save/teach request for the active chat reference
+    val lower = text.lowercase(Locale.ROOT)
+    val wantsSave = (lower.contains("save") && (lower.contains("guide") || lower.contains("learning") || lower.contains("teach"))) || lower.contains("teach this") || lower.contains("save as guide")
+    if (wantsSave && (activeChatReference.isNotBlank() || lastChatReferenceAtts.isNotEmpty())) {
+      saveActiveReferenceAsGuide(text)
+      return
+    }
+
+    // Normal text to live assistant
+    val s = VoiceService.instance
+    if (s == null) {
+      if (activeChatReference.isNotBlank()) {
+        Bus.add("system", "Saara is not started. Start Saara to act on this reference, or say \"save this as guide\" to store it in Learning.", true)
+      } else {
+        Bus.add("system", "Saara is not started. Tap Start to connect, or use + to attach a file/link for in-chat summary.", true)
+      }
+    } else {
+      val ref = activeChatReference
+      val msg = if (ref.isNotBlank()) "[Active attachment/reference context]\n${ref.take(4000)}\n\n[User message]\n$text" else text
+      s.sendText(msg)
+    }
+  }
+
+  private fun processChatAttachments(atts: List<PendingAttachment>, userText: String) {
+    lastChatReferenceAtts = ArrayList(atts)
+    lastChatReferenceTitle = atts.firstOrNull()?.name ?: "Chat reference"
+    Bus.add("system", "Reading attachment(s) for chat reference…", true)
+    knowledgeExecutor.execute {
+      val sb = StringBuilder()
+      val refs = StringBuilder()
+      for (att in atts) {
+        try {
+          when (att.kind) {
+            "image" -> {
+              val uri = att.uri ?: continue
+              val b64 = readUriAsBase64Jpeg(uri, 1400) ?: throw RuntimeException("Could not read image")
+              val prompt = "Analyze this user-attached image for chat. Summarize what you see, extract any text/instructions/steps/fields/data, and list what the user can ask Saara to do next. Be clear and factual. Do not invent unreadable content."
+              val raw = ScreenAnalyzer.geminiVisionBlocking(this, prompt, b64)
+              sb.append("🖼 ${att.name}\n").append(raw.take(1800)).append("\n\n")
+              refs.append("Image ${att.name}: ").append(raw.take(1200)).append("\n")
+            }
+            "pdf", "file" -> {
+              val uri = att.uri ?: continue
+              val mime = att.mime ?: contentResolver.getType(uri)
+              val name = att.name
+              val summary = summarizeFileForChat(uri, mime, name, userText)
+              sb.append("📄 ${name}\n").append(summary).append("\n\n")
+              refs.append("File ${name}: ").append(summary.take(1500)).append("\n")
+            }
+            "url" -> {
+              val url = att.url ?: continue
+              val summary = summarizeUrlForChat(url, userText)
+              sb.append("🔗 ${url}\n").append(summary).append("\n\n")
+              refs.append("URL ${url}: ").append(summary.take(1500)).append("\n")
+            }
+          }
+        } catch (e: Exception) {
+          sb.append("⚠ ${att.name}: ${e.message?.take(220)}\n\n")
+        }
+      }
+      val finalText = sb.toString().trim().ifBlank { "No readable content was extracted." }
+      activeChatReference = refs.toString().take(8000)
+      val reply = buildString {
+        append("Here's what I found (chat reference, not saved to Learning):\n\n")
+        append(finalText.take(3500))
+        append("\n\nYou can reply with what to do next. Say \"save this as guide\" / \"teach this\" if you want me to store it in Learning.")
+      }
+      runOnUiThread {
+        Bus.add("saara", reply, true)
+      }
+    }
+  }
+
+  private fun summarizeFileForChat(uri: Uri, mime: String?, name: String, userText: String): String {
+    val lower = (name + " " + (mime ?: "")).lowercase(Locale.ROOT)
+    val isPdf = mime == "application/pdf" || lower.contains(".pdf")
+    val isImage = (mime ?: "").startsWith("image/") || lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp")
+    if (isImage) {
+      val b64 = readUriAsBase64Jpeg(uri, 1400) ?: return "Could not read image."
+      val prompt = "Summarize this attached image for chat. Extract key text/instructions/data. User note: ${userText.ifBlank { "(none)" }}"
+      return ScreenAnalyzer.geminiVisionBlocking(this, prompt, b64).take(1800)
+    }
+    if (isPdf) {
+      // Render a few pages and summarize via vision (no background save)
+      val pages = renderPdfPagesForChat(uri, 4, 1280)
+      if (pages.isEmpty()) {
+        val text = readTextFromUri(uri, 120000)
+        if (text.isNotBlank()) return summarizeTextForChat("PDF", name, text, userText)
+        return "Could not read PDF. It may be locked, corrupted, or unsupported. Try sharing key pages as images."
+      }
+      val parts = ArrayList<String>()
+      for (i in 0 until minOf(pages.size, 3)) {
+        val b64 = bitmapToBase64Jpeg(pages[i], 80)
+        val prompt = "Extract and summarize key content from this PDF page ${i + 1}. Focus on instructions/steps/fields/important details. User note: ${userText.ifBlank { "(none)" }}"
+        parts.add(ScreenAnalyzer.geminiVisionBlocking(this, prompt, b64).take(1200))
+      }
+      val merged = parts.joinToString("\n")
+      val prompt = "Summarize this PDF content for the user. Be clear and factual. Include key details/instructions found and what can be done next. Do not invent missing parts.\n\n${merged.take(12000)}"
+      return try { ModelRouter.generateContentWithFallback(this, ModelTask.COMPLEX, prompt, temperature = 0.1, maxOutputTokens = 900).text.take(1800) } catch (_: Exception) { merged.take(1800) }
+    }
+    val text = readTextFromUri(uri, 160000)
+    if (text.isBlank()) return "This file type couldn't be read as text/image/PDF. Try PDF, image, text/CSV/JSON/HTML, or paste the content."
+    return summarizeTextForChat(mime ?: "file", name, text, userText)
+  }
+
+  private fun summarizeTextForChat(kind: String, name: String, text: String, userText: String): String {
+    val prompt = "Summarize this attached $kind ($name) for chat. Extract key details/instructions/steps. Be factual and do not invent missing info. User note: ${userText.ifBlank { "(none)" }}\n\nContent:\n${text.take(12000)}"
+    return try { ModelRouter.generateContentWithFallback(this, ModelTask.COMPLEX, prompt, temperature = 0.1, maxOutputTokens = 900).text.take(1800) }
+    catch (e: Exception) { "Extracted text (structuring unavailable: ${e.message?.take(80)}):\n" + text.take(1500) }
+  }
+
+  private fun summarizeUrlForChat(url: String, userText: String): String {
+    val fetched = if (GuideIngestor.isVideoUrl(url)) {
+      val meta = StringBuilder()
+      if (url.contains("youtube.com") || url.contains("youtu.be")) {
+        val o = Tools.fetchUrlText("https://www.youtube.com/oembed?url=" + Uri.encode(url) + "&format=json")
+        if (!o.startsWith("error:")) meta.append("YouTube metadata:\n").append(o.take(3000)).append("\n\n")
+      }
+      val page = Tools.fetchUrlText(url)
+      if (!page.startsWith("error:")) meta.append(page.take(9000)) else meta.append(page)
+      meta.toString()
+    } else {
+      Tools.fetchUrlText(url)
+    }
+    if (fetched.startsWith("error:")) return fetched
+    val note = if (GuideIngestor.isVideoUrl(url)) " This is a video URL. Only use accessible metadata/captions/description; if transcript/captions are unavailable, say so clearly and ask for transcript/screenshots/summary." else ""
+    val prompt = "Summarize this web/video link content for chat. Extract key instructions/details/steps if present. Be factual.$note User note: ${userText.ifBlank { "(none)" }}\n\nContent:\n${fetched.take(12000)}"
+    return try { ModelRouter.generateContentWithFallback(this, ModelTask.COMPLEX, prompt, temperature = 0.1, maxOutputTokens = 900).text.take(1800) }
+    catch (e: Exception) { "Fetched content (summary unavailable: ${e.message?.take(80)}):\n" + fetched.take(1500) }
+  }
+
+  private fun saveActiveReferenceAsGuide(userText: String) {
+    val atts = ArrayList(lastChatReferenceAtts)
+    val ref = activeChatReference
+    if (atts.isEmpty() && ref.isBlank()) { Bus.add("system", "No active attachment reference to save.", true); return }
+    Bus.add("system", "Saving active reference to Learning…", true)
+    knowledgeExecutor.execute {
+      try {
+        val id = if (atts.size == 1) {
+          val att = atts[0]
+          val draft = when (att.kind) {
+            "url" -> GuideIngestor.ingestUrl(this, att.url ?: "", userNote = userText)
+            else -> {
+              val uri = att.uri
+              if (uri != null) GuideIngestor.ingestUri(this, uri, mimeHint = att.mime, userNote = userText)
+              else GuideIngestor.ingestUrl(this, att.url ?: "", userNote = userText)
+            }
+          }
+          Db.get(this).guideAdd(draft.title, draft.sourceType, draft.sourceUri, draft.summary, draft.stepsJson(), draft.extractedText)
+        } else {
+          val prompt = """Create a reusable guide/workflow from this extracted chat reference. Return ONLY JSON: {"title":"...","summary":"...","steps":["..."],"extracted_text":"..."}.
+User note: ${userText.ifBlank { "(none)" }}
+Reference:
+${ref.take(12000)}"""
+          val raw = ModelRouter.generateContentWithFallback(this, ModelTask.COMPLEX, prompt, temperature = 0.1, maxOutputTokens = 1200).text
+          val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+          val obj = org.json.JSONObject(cleaned)
+          val title = obj.optString("title").ifBlank { lastChatReferenceTitle.ifBlank { "Chat guide" } }.take(160)
+          val summary = obj.optString("summary").take(1000)
+          val stepsArr = obj.optJSONArray("steps") ?: org.json.JSONArray()
+          val steps = (0 until stepsArr.length()).mapNotNull { stepsArr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+          val extracted = obj.optString("extracted_text").ifBlank { ref.take(4000) }
+          Db.get(this).guideAdd(title, "file", "chat_reference", summary, org.json.JSONArray(steps).toString(), extracted)
+        }
+        runOnUiThread {
+          Bus.add("saara", "Saved to Learning as guide #$id. You can review it in Learning → Guides.", true)
+          rebuildLearning()
+        }
+      } catch (e: Exception) {
+        // Fallback: save raw reference
+        try {
+          val id = Db.get(this).guideAdd(lastChatReferenceTitle.ifBlank { "Chat guide" }, "file", "chat_reference", ref.take(220), org.json.JSONArray().toString(), ref.take(8000))
+          runOnUiThread { Bus.add("saara", "Saved reference to Learning as guide #$id (basic save).", true); rebuildLearning() }
+        } catch (e2: Exception) {
+          runOnUiThread { Bus.add("system", "Could not save guide: ${e2.message?.take(180)}", true) }
+        }
+      }
+    }
+  }
+
+  private fun readUriAsBase64Jpeg(uri: Uri, maxDim: Int): String? {
+    return try {
+      val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+      val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+      val m = maxOf(bmp.width, bmp.height)
+      val scaled = if (m > maxDim) {
+        val s = maxDim.toFloat() / m.toFloat()
+        android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * s).toInt().coerceAtLeast(1), (bmp.height * s).toInt().coerceAtLeast(1), true)
+      } else bmp
+      val out = java.io.ByteArrayOutputStream(); scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+      android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+    } catch (_: Exception) { null }
+  }
+
+  private fun bitmapToBase64Jpeg(bmp: android.graphics.Bitmap, quality: Int): String {
+    val out = java.io.ByteArrayOutputStream(); bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+    return android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+  }
+
+  private fun readTextFromUri(uri: Uri, maxChars: Int): String {
+    return try {
+      contentResolver.openInputStream(uri)?.use { ins ->
+        val bytes = ins.readBytes().take(maxChars + 1024).toByteArray()
+        val s = bytes.toString(Charsets.UTF_8)
+        val control = s.count { ch -> ch.code < 32 && ch != '\n' && ch != '\r' && ch != '\t' }
+        if (s.isNotEmpty() && control.toDouble() / s.length.toDouble() > 0.02) "" else s.take(maxChars)
+      } ?: ""
+    } catch (_: Exception) { "" }
+  }
+
+  private fun renderPdfPagesForChat(uri: Uri, maxPages: Int, maxDim: Int): List<android.graphics.Bitmap> {
+    val out = mutableListOf<android.graphics.Bitmap>()
+    var pfd: android.os.ParcelFileDescriptor? = null
+    var renderer: android.graphics.pdf.PdfRenderer? = null
+    try {
+      pfd = contentResolver.openFileDescriptor(uri, "r") ?: return emptyList()
+      renderer = android.graphics.pdf.PdfRenderer(pfd)
+      val count = minOf(renderer.pageCount, maxPages)
+      for (i in 0 until count) {
+        val page = renderer.openPage(i)
+        val scale = maxDim.toFloat() / maxOf(page.width, page.height).toFloat()
+        val w = (page.width * scale).toInt().coerceAtLeast(320)
+        val h = (page.height * scale).toInt().coerceAtLeast(320)
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(bmp).drawColor(android.graphics.Color.WHITE)
+        page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        page.close(); out.add(bmp)
+      }
+    } catch (_: Exception) { } finally { try { renderer?.close() } catch (_: Exception) {}; try { pfd?.close() } catch (_: Exception) {} }
+    return out
+  }
+
+  private fun fmtBody(bodyText: String, m: Msg): String {
+    val body = when (m.role) { "tool" -> "⚙ " + bodyText.take(180); else -> bodyText }
     val stamp = SimpleDateFormat("hh:mm:ss a", Locale.getDefault()).format(Date(m.ts))
     return body + "  ·  " + stamp
+  }
+
+  private fun fmt(m: Msg): String {
+    val (_, bodyText) = parseMsgAttachments(m.text)
+    val display = bodyText.ifBlank { if (m.text.contains("[[att:")) "(attachment)" else m.text }
+    return fmtBody(display, m)
   }
 
   private fun dateLabel(ts: Long): TextView {
@@ -354,13 +770,57 @@ class MainActivity : AppCompatActivity() {
   }
   private fun sameDay(a: Long, b: Long): Boolean = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(a)) == SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(b))
 
+  private fun parseMsgAttachments(text: String): Pair<List<Triple<String,String,String>>, String> {
+    val atts = ArrayList<Triple<String,String,String>>()
+    val lines = text.lines()
+    var i = 0
+    while (i < lines.size) {
+      val line = lines[i].trim()
+      val m = Regex("""^\[\[att:([^|\]]+)\|([^\]]*?)\|([^\]]*?)\]\]$""").find(line)
+      if (m != null) {
+        atts.add(Triple(m.groupValues[1], m.groupValues[2], m.groupValues[3]))
+        i++
+      } else break
+    }
+    val rest = lines.drop(i).joinToString("\n").trim()
+    return atts to rest
+  }
+
+  private fun attachmentCard(kind: String, name: String, uriStr: String): View {
+    val card = LinearLayout(this); card.orientation = LinearLayout.HORIZONTAL; card.gravity = Gravity.CENTER_VERTICAL
+    card.background = bg(0xFF2A2A2E.toInt(), 14); card.setPadding(dp(10), dp(8), dp(10), dp(8))
+    val icon = when (kind) { "image" -> "🖼"; "pdf" -> "📄"; "url" -> "🔗"; else -> "📎" }
+    val label = tv("$icon  ${name.ifBlank { kind }}", 12f, TXT, true)
+    label.maxLines = 1; label.ellipsize = android.text.TextUtils.TruncateAt.END
+    card.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
+    return card
+  }
+
   private fun msgRow(m: Msg): Pair<View, TextView> {
-    val t = tv(fmt(m), 15f)
+    val (atts, bodyText) = parseMsgAttachments(m.text)
+    val displayBody = bodyText.ifBlank { if (atts.isNotEmpty()) "(attachment)" else m.text }
+    val t = tv(fmtBody(displayBody, m), 15f)
     val maxW = (resources.displayMetrics.widthPixels * 0.80).toInt()
+    fun withAttachments(content: View, tView: TextView): Pair<View, TextView> {
+      if (atts.isEmpty()) return content to tView
+      val wrap = LinearLayout(this); wrap.orientation = LinearLayout.VERTICAL
+      if (m.role == "you") wrap.gravity = Gravity.END
+      for (a in atts) {
+        val c = attachmentCard(a.first, a.second, a.third)
+        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, -2); lp.bottomMargin = dp(4); lp.gravity = if (m.role == "you") Gravity.END else Gravity.START
+        wrap.addView(c, lp)
+      }
+      wrap.addView(content)
+      return wrap to tView
+    }
     when (m.role) {
       "you" -> {
         t.background = bg(SURF2, 20); t.setPadding(dp(14), dp(10), dp(14), dp(10)); t.maxWidth = maxW
-        val row = LinearLayout(this); row.gravity = Gravity.END; row.addView(t); return row to t
+        val row = LinearLayout(this); row.gravity = Gravity.END
+        if (atts.isEmpty()) { row.addView(t); return row to t }
+        val wrap = LinearLayout(this); wrap.orientation = LinearLayout.VERTICAL; wrap.gravity = Gravity.END
+        for (a in atts) { val c = attachmentCard(a.first, a.second, a.third); val lp = LinearLayout.LayoutParams(-2, -2); lp.bottomMargin = dp(4); lp.gravity = Gravity.END; wrap.addView(c, lp) }
+        wrap.addView(t); row.addView(wrap); return row to t
       }
       "saara" -> {
         val row = LinearLayout(this); row.gravity = Gravity.TOP
@@ -374,7 +834,7 @@ class MainActivity : AppCompatActivity() {
         val row = LinearLayout(this); row.addView(t); return row to t
       }
       else -> {
-        val summary = m.text.startsWith("Done:") || m.text.startsWith("Couldn't complete") || m.text.startsWith("✅")
+        val summary = displayBody.startsWith("Done:") || displayBody.startsWith("Couldn't complete") || displayBody.startsWith("✅")
         if (summary) {
           t.textSize = 13f; t.setTextColor(TXT); t.background = bg(SURF, 14); t.setPadding(dp(12), dp(8), dp(12), dp(8)); t.maxWidth = maxW
           val row = LinearLayout(this); row.gravity = Gravity.START; row.addView(t); return row to t
@@ -481,10 +941,31 @@ class MainActivity : AppCompatActivity() {
     if (requestCode == 21 && resultCode == RESULT_OK) {
       val uri = data?.data ?: return
       try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
-      handlePhotoUri(uri, "gallery")
+      addPendingAttachment(PendingAttachment(kind = "image", name = GuideIngestor.displayName(this, uri).ifBlank { "Photo" }, uri = uri, mime = contentResolver.getType(uri) ?: "image/*"))
     }
     if (requestCode == 22 && resultCode == RESULT_OK) {
-      photoCaptureUri?.let { handlePhotoUri(it, "camera") }
+      photoCaptureUri?.let { uri ->
+        addPendingAttachment(PendingAttachment(kind = "image", name = "Camera photo", uri = uri, mime = "image/jpeg"))
+      }
+    }
+    if (requestCode == 23 && resultCode == RESULT_OK) {
+      val uri = data?.data ?: return
+      try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+      val name = GuideIngestor.displayName(this, uri).ifBlank { "File" }
+      val mime = contentResolver.getType(uri)
+      val kind = when { mime == "application/pdf" || name.lowercase().endsWith(".pdf") -> "pdf"; (mime ?: "").startsWith("image/") -> "image"; else -> "file" }
+      addPendingAttachment(PendingAttachment(kind = kind, name = name, uri = uri, mime = mime))
+    }
+    if (requestCode == 41 && resultCode == RESULT_OK) {
+      val matches = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+      val spoken = matches?.firstOrNull()?.trim().orEmpty()
+      if (spoken.isNotBlank()) {
+        val cur = composerInput?.text?.toString().orEmpty()
+        val next = if (cur.isBlank()) spoken else "$cur $spoken"
+        composerInput?.setText(next)
+        composerInput?.setSelection(composerInput?.text?.length ?: 0)
+        updateComposerButtons()
+      }
     }
     if (requestCode == 31 && resultCode == RESULT_OK) {
       val uri = data?.data ?: return
@@ -2235,6 +2716,7 @@ ${text.take(12000)}"""
     flipChip.visibility = if (Bus.camOn) View.VISIBLE else View.GONE
     screenChip.text = if (Bus.screenOn) (if (Bus.screenAuto) "🖥 Screen: AUTO" else "🖥 Screen: ON") else "🖥 Screen"
     screenChip.background = bg(if (Bus.screenOn) ACC2 else SURF2, 18)
+    updateComposerButtons()
 
     val snap = synchronized(Bus) { ArrayList(Bus.msgs) }
     if (snap.isEmpty() && chatList.childCount > 0) { chatList.removeAllViews(); shown.clear(); lastId = 0; firstId = Long.MAX_VALUE; noMore = false }
