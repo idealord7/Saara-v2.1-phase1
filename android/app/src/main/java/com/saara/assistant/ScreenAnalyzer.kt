@@ -48,14 +48,18 @@ Mask sensitive numbers partially. If no fields, return empty fields array."""
   fun geminiVision(c: Context, prompt: String, imageB64: String, cb: (String) -> Unit) {
     Thread {
       try {
-        val preferred = Prefs.plain(c).getString("model_vision", "")?.trim()?.takeIf { it.isNotBlank() }
-        val mr = ModelRouter.generateContentWithFallback(
-          c, ModelTask.VISION, prompt, imageB64 = imageB64, preferredModel = preferred, temperature = 0.2, maxOutputTokens = 900
-        )
-        cb(mr.text.ifBlank { "No screen analysis returned." } + "\n\n[model: ${mr.model}]")
+        cb(geminiVisionBlocking(c, prompt, imageB64))
       } catch (e: Exception) {
         cb("Screen analysis error: ${e.message}")
       }
     }.start()
+  }
+
+  fun geminiVisionBlocking(c: Context, prompt: String, imageB64: String, maxOutputTokens: Int = 1400): String {
+    val preferred = Prefs.plain(c).getString("model_vision", "")?.trim()?.takeIf { it.isNotBlank() }
+    val mr = ModelRouter.generateContentWithFallback(
+      c, ModelTask.VISION, prompt, imageB64 = imageB64, preferredModel = preferred, temperature = 0.2, maxOutputTokens = maxOutputTokens
+    )
+    return (mr.text.ifBlank { "No screen analysis returned." } + "\n\n[model: ${mr.model}]").trim()
   }
 }

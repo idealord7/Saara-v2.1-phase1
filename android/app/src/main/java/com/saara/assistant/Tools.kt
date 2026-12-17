@@ -43,6 +43,9 @@ object Tools {
 {"name":"recall","description":"Search everything you have learned about the user (older than the list in your instructions). query = keywords.","parameters":{"type":"OBJECT","properties":{"query":{"type":"STRING"}},"required":["query"]}},
 {"name":"remember_task","description":"Save which tool steps worked for a repeated mobile task so future attempts improve. goal = the task, method = concise working steps. Never include contacts, messages, ledger data, URLs, or screen text.","parameters":{"type":"OBJECT","properties":{"goal":{"type":"STRING"},"method":{"type":"STRING"}},"required":["goal","method"]}},
 {"name":"recall_task","description":"Recall which tool steps worked or failed for a similar mobile task. Stored locally on this phone.","parameters":{"type":"OBJECT","properties":{"query":{"type":"STRING"}},"required":["query"]}},
+{"name":"list_learned_guides","description":"List guides/workflows the user taught Saara (from images, PDFs, files, web/video URLs). query optional to filter.","parameters":{"type":"OBJECT","properties":{"query":{"type":"STRING"}}}},
+{"name":"get_learned_guide","description":"Get full details and steps for a learned guide by id or query. Use this before executing a task that matches a taught guide.","parameters":{"type":"OBJECT","properties":{"id":{"type":"NUMBER"},"query":{"type":"STRING"}}}},
+{"name":"save_learned_guide","description":"Save a learned guide/workflow locally when the user teaches instructions. steps should be an ordered list separated by newlines or semicolons. source_type: image|pdf|file|url|video_url|manual.","parameters":{"type":"OBJECT","properties":{"title":{"type":"STRING"},"source_type":{"type":"STRING"},"source_uri":{"type":"STRING"},"summary":{"type":"STRING"},"steps":{"type":"STRING"},"extracted_text":{"type":"STRING"}},"required":["title","summary","steps"]}},
 {"name":"request_screen_share","description":"Ask Android for screen-capture permission and start live screen sharing when a task needs to see the current screen. The user sees a permission prompt and must tap Allow. Sharing requested this way stops automatically when the task ends.","parameters":{"type":"OBJECT","properties":{}}},
 {"name":"stop_screen_share","description":"Stop live screen sharing when the task no longer needs to see the screen.","parameters":{"type":"OBJECT","properties":{}}},
 {"name":"capture_screen_context","description":"Capture current screen once (with user permission prompt if needed) and return/summarize what is on screen: active app, forms, chats, invoices, errors, and suggested next steps.","parameters":{"type":"OBJECT","properties":{"mode":{"type":"STRING","description":"context|ocr"}}}},
@@ -140,7 +143,7 @@ object Tools {
   private fun has(c: Context, p: String) = ContextCompat.checkSelfPermission(c, p) == PackageManager.PERMISSION_GRANTED
 
   fun run(c: Context, name: String, a: JSONObject): String {
-    val readOnly = setOf("remember", "recall", "remember_task", "recall_task", "shop_report", "list_tasks")
+    val readOnly = setOf("remember", "recall", "remember_task", "recall_task", "shop_report", "list_tasks", "list_learned_guides", "get_learned_guide")
     if (TaskControl.isStop(Bus.lastUser) && name !in readOnly && name != "stop_screen_share") {
       TaskControl.clear()
       return "STOPPED: the user interrupted the task. Do not continue. Acknowledge briefly and wait for a new instruction."
@@ -157,6 +160,57 @@ object Tools {
         "recall" -> Db.get(c).recall(a.optString("query")).joinToString("\n") { "- [${it.cat}] ${it.text}" }.ifBlank { "nothing found" }
         "remember_task" -> TaskLearning.remember(c, a.optString("goal"), a.optString("method"))
         "recall_task" -> TaskLearning.recall(c, a.optString("query"))
+        "list_learned_guides" -> {
+          val q = a.optString("query").trim()
+          val list = Db.get(c).guidesFor(q, 20)
+          if (list.isEmpty()) "No learned guides found" + if (q.isNotBlank()) " for '$q'" else "."
+          else list.joinToString("
+") { g -> "#${g.id} [${g.sourceType}] ${g.title} — ${g.summary.take(120)}" }
+        }
+        "get_learned_guide" -> {
+          val id = a.optLong("id", 0L)
+          val q = a.optString("query").trim()
+          val g = when {
+            id > 0 -> Db.get(c).guideGet(id)
+            q.isNotBlank() -> Db.get(c).guidesFor(q, 1).firstOrNull()
+            else -> null
+          }
+          if (g == null) "No matching learned guide found. Use list_learned_guides or provide id/query."
+          else buildString {
+            append("Guide #").append(g.id).append(" [").append(g.sourceType).append("]
+")
+            append("Title: ").append(g.title).append('
+')
+            if (g.sourceUri.isNotBlank()) append("Source: ").append(g.sourceUri).append('
+')
+            if (g.summary.isNotBlank()) append("Summary: ").append(g.summary).append('
+')
+            val steps = Db.get(c).parseGuideSteps(g.stepsJson)
+            if (steps.isNotEmpty()) {
+              append("Steps:
+")
+              steps.forEachIndexed { i, s -> append(i + 1).append(". ").append(s).append('
+') }
+            }
+            if (g.extractedText.isNotBlank()) append("Extracted details:
+").append(g.extractedText.take(4000)).append('
+')
+            append("Execution rule: follow steps in order, verify screen/state before each step, respect confirmations/safety, and report clearly if a step fails.")
+          }.take(6000)
+        }
+        "save_learned_guide" -> {
+          val title = a.optString("title").trim().ifBlank { "Learned guide" }
+          val sourceType = a.optString("source_type").trim().ifBlank { "manual" }
+          val sourceUri = a.optString("source_uri").trim()
+          val summary = a.optString("summary").trim()
+          val stepsRaw = a.optString("steps").trim()
+          val extracted = a.optString("extracted_text").trim()
+          val steps = stepsRaw.lines().flatMap { it.split(";") }
+            .map { it.trim().removePrefix("-").removePrefix("*").trim().replace(Regex("^\d+[.)]\s*"), "") }
+            .filter { it.isNotBlank() }
+          val id = Db.get(c).guideAdd(title, sourceType, sourceUri, summary, JSONArray(steps).toString(), extracted)
+          "Saved learned guide #$id: $title (${steps.size} steps)"
+        }
         "request_screen_share" -> when {
           !Prefs.on(c, "f_share", true) -> off("Camera & screen sharing")
           !Bus.running -> "Saara is not started. Ask the user to tap Start, then try again."

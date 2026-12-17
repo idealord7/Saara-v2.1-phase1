@@ -17,9 +17,10 @@ data class MemoryFact(val id: Long, val cat: String, val text: String, val ts: L
 data class SessionState(val sessionId: String, val status: String, val activeGoal: String, val lastStep: String, val pending: String, val lastError: String, val updatedTs: Long)
 data class Behavior(val id: Long, val name: String, val stepsJson: String, val ts: Long, val updatedTs: Long)
 data class FaceRow(val id: Long, val label: String, val imagePath: String, val ts: Long)
+data class GuideRow(val id: Long, val title: String, val sourceType: String, val sourceUri: String, val summary: String, val stepsJson: String, val extractedText: String, val ts: Long, val updatedTs: Long)
 
 /** Local SQLite store: chat history, learned facts, shop ledger, usage stats, scheduled tasks, task steps. */
-class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext, "saara.db", null, 14) {
+class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext, "saara.db", null, 15) {
   private val appCtx = c.applicationContext
   companion object {
     @Volatile private var inst: Db? = null
@@ -29,7 +30,7 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
     d.execSQL("CREATE TABLE chat(id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT, text TEXT, ts INTEGER)")
     d.execSQL("CREATE TABLE learned(id INTEGER PRIMARY KEY AUTOINCREMENT, cat TEXT, text TEXT, ts INTEGER, last_used INTEGER, pinned INTEGER DEFAULT 0, source TEXT DEFAULT '')")
     d.execSQL("CREATE TABLE categories(name TEXT PRIMARY KEY)")
-    d.execSQL("INSERT OR IGNORE INTO categories(name) VALUES ('general'), ('personal'), ('preferences'), ('work'), ('shop'), ('mistakes_and_lessons')")
+    d.execSQL("INSERT OR IGNORE INTO categories(name) VALUES ('general'), ('personal'), ('preferences'), ('work'), ('shop'), ('mistakes_and_lessons'), ('learned_guides')")
     d.execSQL("CREATE TABLE shop(id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT, kind TEXT, price REAL, qty REAL, party TEXT, note TEXT, ts INTEGER)")
     d.execSQL("CREATE TABLE usage(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, name TEXT, ts INTEGER)")
     d.execSQL("CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, whenms INTEGER, text TEXT, repeatms INTEGER)")
@@ -37,6 +38,7 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
     createSessionTables(d)
     createBehaviorTables(d)
     createVisionTables(d)
+    createGuideTables(d)
   }
   override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {
     if (o < 2) {
@@ -81,6 +83,7 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
     }
     if (o < 13) createBehaviorTables(d)
     if (o < 14) createVisionTables(d)
+    if (o < 15) createGuideTables(d)
   }
 
   private fun createBehaviorTables(d: SQLiteDatabase) {
@@ -89,6 +92,11 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
   private fun createVisionTables(d: SQLiteDatabase) {
     d.execSQL("CREATE TABLE IF NOT EXISTS face_memory(id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT, image_path TEXT, ts INTEGER)")
     d.execSQL("CREATE TABLE IF NOT EXISTS vision_events(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, summary TEXT, payload TEXT, ts INTEGER)")
+  }
+  private fun createGuideTables(d: SQLiteDatabase) {
+    d.execSQL("CREATE TABLE IF NOT EXISTS learned_guides(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, source_type TEXT, source_uri TEXT, summary TEXT, steps_json TEXT, extracted_text TEXT, ts INTEGER, updated_ts INTEGER)")
+    d.execSQL("CREATE INDEX IF NOT EXISTS idx_learned_guides_ts ON learned_guides(ts DESC)")
+    d.execSQL("INSERT OR IGNORE INTO categories(name) VALUES ('learned_guides')")
   }
   private fun createTaskSteps(d: SQLiteDatabase) {
     d.execSQL("CREATE TABLE IF NOT EXISTS task_steps(id INTEGER PRIMARY KEY AUTOINCREMENT, goal TEXT, tool TEXT, args TEXT, result TEXT, ok INTEGER, ts INTEGER)")
@@ -486,6 +494,109 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
       while (it.moveToNext()) out.add(ActionVerification(it.getLong(0), it.getString(1) ?: "", it.getString(2) ?: "", it.getString(3) ?: "", it.getString(4) ?: "", it.getInt(5) == 1, it.getInt(6) == 1, it.getInt(7), it.getString(8) ?: "", it.getLong(9)))
     }
     return out
+  }
+
+  // ---------- learned guides (teach / guide ingestion) ----------
+  fun guideAdd(title: String, sourceType: String, sourceUri: String, summary: String, stepsJson: String, extractedText: String): Long {
+    val now = System.currentTimeMillis()
+    val cv = ContentValues().apply {
+      put("title", title.trim().take(160))
+      put("source_type", sourceType.trim().lowercase().take(40))
+      put("source_uri", sourceUri.trim().take(2000))
+      put("summary", summary.trim().take(2000))
+      put("steps_json", stepsJson.trim().take(12000))
+      put("extracted_text", extractedText.trim().take(12000))
+      put("ts", now); put("updated_ts", now)
+    }
+    val id = writableDatabase.insert("learned_guides", null, cv)
+    // Also index a compact fact for recall.
+    val fact = "Learned guide: ${title.trim().take(120)}. ${summary.trim().take(220)}"
+    try { factAdd("learned_guides", fact, "guide_ingest") } catch (_: Exception) {}
+    return id
+  }
+  fun guideUpdate(id: Long, title: String, summary: String, stepsJson: String, extractedText: String) {
+    val now = System.currentTimeMillis()
+    val cv = ContentValues().apply {
+      put("title", title.trim().take(160))
+      put("summary", summary.trim().take(2000))
+      put("steps_json", stepsJson.trim().take(12000))
+      put("extracted_text", extractedText.trim().take(12000))
+      put("updated_ts", now)
+    }
+    writableDatabase.update("learned_guides", cv, "id=?", arrayOf(id.toString()))
+  }
+  fun guideDelete(id: Long) {
+    val g = guideGet(id)
+    writableDatabase.delete("learned_guides", "id=?", arrayOf(id.toString()))
+    if (g != null) {
+      try {
+        facts().filter { normalizeCat(it.cat) == "learned_guides" && it.text.contains(g.title.take(60), true) }.forEach { factDelete(it.id) }
+      } catch (_: Exception) {}
+    }
+  }
+  fun guideGet(id: Long): GuideRow? {
+    readableDatabase.rawQuery("SELECT id,title,source_type,source_uri,summary,steps_json,extracted_text,ts,updated_ts FROM learned_guides WHERE id=? LIMIT 1", arrayOf(id.toString())).use {
+      if (it.moveToFirst()) return GuideRow(it.getLong(0), it.getString(1) ?: "", it.getString(2) ?: "", it.getString(3) ?: "", it.getString(4) ?: "", it.getString(5) ?: "", it.getString(6) ?: "", it.getLong(7), it.getLong(8))
+    }
+    return null
+  }
+  fun guides(limit: Int = 100): List<GuideRow> {
+    val out = ArrayList<GuideRow>()
+    readableDatabase.rawQuery("SELECT id,title,source_type,source_uri,summary,steps_json,extracted_text,ts,updated_ts FROM learned_guides ORDER BY updated_ts DESC LIMIT ${limit.coerceIn(1,500)}", null).use {
+      while (it.moveToNext()) out.add(GuideRow(it.getLong(0), it.getString(1) ?: "", it.getString(2) ?: "", it.getString(3) ?: "", it.getString(4) ?: "", it.getString(5) ?: "", it.getString(6) ?: "", it.getLong(7), it.getLong(8)))
+    }
+    return out
+  }
+  fun guidesFor(query: String, limit: Int = 6): List<GuideRow> {
+    val words = query.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 2 }.distinct()
+    val all = guides(200)
+    if (words.isEmpty()) return all.take(limit)
+    return all.map { g ->
+      val hay = (g.title + "\n" + g.summary + "\n" + g.sourceUri + "\n" + g.extractedText.take(1200) + "\n" + g.stepsJson.take(1200)).lowercase()
+      g to words.count { hay.contains(it) }
+    }.filter { it.second > 0 }.sortedWith(compareByDescending<Pair<GuideRow, Int>> { it.second }.thenByDescending { it.first.updatedTs }).take(limit).map { it.first }
+  }
+  fun guidePrompt(query: String = "", limit: Int = 4): String {
+    val picked = guidesFor(query, limit)
+    if (picked.isEmpty()) return ""
+    val sb = StringBuilder("\nLEARNED GUIDES / TAUGHT WORKFLOWS (local; follow when relevant; respect confirmations/safety/UI-failure rules):\n")
+    picked.forEach { g ->
+      sb.append("- Guide #").append(g.id).append(" [").append(g.sourceType).append("] ").append(g.title.take(120)).append('\n')
+      if (g.summary.isNotBlank()) sb.append("  Summary: ").append(compactFactText(g.summary, 220)).append('\n')
+      val steps = parseGuideSteps(g.stepsJson)
+      if (steps.isNotEmpty()) {
+        sb.append("  Steps:\n")
+        steps.take(12).forEachIndexed { i, s -> sb.append("    ").append(i + 1).append(". ").append(compactFactText(s, 180)).append('\n') }
+        if (steps.size > 12) sb.append("    ... (").append(steps.size - 12).append(" more steps; use get_learned_guide for full details)\n")
+      } else if (g.extractedText.isNotBlank()) {
+        sb.append("  Extracted: ").append(compactFactText(g.extractedText, 350)).append('\n')
+      }
+      if (g.sourceUri.isNotBlank()) sb.append("  Source: ").append(g.sourceUri.take(180)).append('\n')
+    }
+    sb.append("Use these guides as learned procedures. Verify current screen/state before each step and adapt if UI differs. Do not hallucinate missing steps.\n")
+    return sb.toString().take(3500)
+  }
+  fun parseGuideSteps(stepsJson: String): List<String> {
+    val raw = stepsJson.trim()
+    if (raw.isBlank()) return emptyList()
+    return try {
+      val arr = org.json.JSONArray(raw)
+      (0 until arr.length()).mapNotNull { i ->
+        val v = arr.opt(i)
+        when (v) {
+          is String -> v.trim().takeIf { it.isNotBlank() }
+          is org.json.JSONObject -> {
+            val s = v.optString("step").ifBlank { v.optString("text").ifBlank { v.optString("action").ifBlank { v.optString("title") } } }
+            val detail = v.optString("detail").ifBlank { v.optString("details").ifBlank { v.optString("notes") } }
+            val merged = listOf(s, detail).filter { it.isNotBlank() }.joinToString(" — ")
+            merged.trim().takeIf { it.isNotBlank() } ?: v.toString().take(220)
+          }
+          else -> v?.toString()?.trim()?.takeIf { it.isNotBlank() }
+        }
+      }
+    } catch (_: Exception) {
+      raw.lines().map { it.trim().removePrefix("-").removePrefix("*").trim().replace(Regex("^\\d+[.)]\\s*"), "") }.filter { it.isNotBlank() }
+    }
   }
 
   // ---------- duplicate detection / cleanup ----------

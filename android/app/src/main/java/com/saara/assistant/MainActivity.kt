@@ -89,6 +89,7 @@ class MainActivity : AppCompatActivity() {
   private var pendingAssistantWake = false
   private var camFront = false
   private var photoCaptureUri: Uri? = null
+  private var guideCaptureUri: Uri? = null
   private var lastToggle = 0L
   private val fetchedModels = ArrayList<String>()
   // Contact provider I/O must never run on Android's main/UI thread.
@@ -170,9 +171,17 @@ class MainActivity : AppCompatActivity() {
   }
 
   private fun handleIntentActions(i: Intent?) {
-    if (i?.getBooleanExtra("request_screen_share", false) == true) {
+    if (i == null) return
+    if (i.getBooleanExtra("request_screen_share", false)) {
       i.removeExtra("request_screen_share")
       window.decorView.post { toggleScreen() }
+    }
+    val action = i.action
+    if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+      // Avoid re-processing the same share on config changes.
+      if (i.getBooleanExtra("saara_share_handled", false)) return
+      i.putExtra("saara_share_handled", true)
+      handleSharedTeachIntent(i)
     }
   }
 
@@ -281,9 +290,10 @@ class MainActivity : AppCompatActivity() {
     muteChip = chip("🎤 Mic: ON") { VoiceService.instance?.toggleMic() ?: toast("Tap Start first to connect Saara") }
     camChip = chip("📷 Camera") { openCameraVision() }
     photoChip = chip("🖼 Photo") { pickPhotoForChat() }
+    val teachChip = chip("📚 Teach") { showLearnGuideDialog() }
     flipChip = chip("🔄") { camFront = !camFront; startService(svc("CAM_START").putExtra("front", camFront)) }
     screenChip = chip("🖥 Screen") { toggleScreen() }
-    for (c in listOf(muteChip, camChip, photoChip, flipChip, screenChip)) { val lp = LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(8); chips.addView(c, lp) }
+    for (c in listOf(muteChip, camChip, photoChip, teachChip, flipChip, screenChip)) { val lp = LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(8); chips.addView(c, lp) }
     val hs = HorizontalScrollView(this); hs.isHorizontalScrollBarEnabled = false; hs.addView(chips)
     box.addView(hs)
 
@@ -296,13 +306,31 @@ class MainActivity : AppCompatActivity() {
       val t = input.text.toString().trim()
       if (t.isNotEmpty()) {
         val s = VoiceService.instance
-        if (s == null) toast("Tap Start first")
-        else if (extractHttpUrl(t) != null) {
+        val url = extractHttpUrl(t)
+        val wantsLearn = t.lowercase().contains("learn") || t.lowercase().contains("teach") || t.lowercase().contains("guide") || t.lowercase().contains("follow")
+        if (url != null && (wantsLearn || s == null)) {
           input.text.clear()
-          fetchAndSaveUrl(extractHttpUrl(t)!!)
+          if (wantsLearn) {
+            startGuideIngestFromUrl(url, t)
+          } else {
+            AlertDialog.Builder(this).setTitle("Use this link")
+              .setMessage(url.take(300))
+              .setPositiveButton("Learn guide") { _, _ -> startGuideIngestFromUrl(url, t) }
+              .setNeutralButton("Fetch & save source") { _, _ -> fetchAndSaveUrl(url) }
+              .setNegativeButton("Cancel", null).show()
+          }
+        } else if (url != null) {
+          // Has URL but also may be a command; ask.
+          input.text.clear()
+          AlertDialog.Builder(this).setTitle("Link detected")
+            .setMessage(url.take(300))
+            .setPositiveButton("Learn guide") { _, _ -> startGuideIngestFromUrl(url, t) }
+            .setNeutralButton("Fetch & save source") { _, _ -> fetchAndSaveUrl(url) }
+            .setNegativeButton("Send to Saara") { _, _ -> VoiceService.instance?.sendText(t) ?: toast("Tap Start first") }
+            .show()
         } else {
-          s.sendText(t)
-          input.text.clear()
+          if (s == null) toast("Tap Start first")
+          else { s.sendText(t); input.text.clear() }
         }
       }
     }
@@ -457,6 +485,19 @@ class MainActivity : AppCompatActivity() {
     }
     if (requestCode == 22 && resultCode == RESULT_OK) {
       photoCaptureUri?.let { handlePhotoUri(it, "camera") }
+    }
+    if (requestCode == 31 && resultCode == RESULT_OK) {
+      val uri = data?.data ?: return
+      try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+      ingestGuideUri(uri, contentResolver.getType(uri) ?: "image/*")
+    }
+    if (requestCode == 32 && resultCode == RESULT_OK) {
+      val uri = data?.data ?: return
+      try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+      ingestGuideUri(uri, contentResolver.getType(uri))
+    }
+    if (requestCode == 33 && resultCode == RESULT_OK) {
+      guideCaptureUri?.let { ingestGuideUri(it, "image/jpeg") }
     }
   }
 
@@ -1299,7 +1340,7 @@ class MainActivity : AppCompatActivity() {
     root.addView(search, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
     val chipsRow = LinearLayout(this); chipsRow.orientation = LinearLayout.HORIZONTAL
     learnFilterChips.clear()
-    val filters = listOf("All", "Knowledge/Memory", "Rules", "Lessons", "Behaviors")
+    val filters = listOf("All", "Knowledge/Memory", "Rules", "Lessons", "Behaviors", "Guides")
     for (f in filters) {
       val c = chip(f) { if (learnFilter != f) { learnFilter = f; paintLearnFilterChips(); rebuildLearning() } }
       learnFilterChips[f] = c
@@ -1334,6 +1375,7 @@ class MainActivity : AppCompatActivity() {
     val factsAll = try { db.facts() } catch (_: Exception) { emptyList() }
     val rulesAll = try { db.rules() } catch (_: Exception) { emptyList() }
     val behaviorsAll = try { db.behaviors() } catch (_: Exception) { emptyList() }
+    val guidesAll = try { db.guides(200) } catch (_: Exception) { emptyList() }
     val lessons = factsAll.filter { it.cat.equals("mistakes_and_lessons", true) }
     val knowledge = factsAll.filter { !it.cat.equals("mistakes_and_lessons", true) }
     val dupFacts = try { db.findDuplicateFacts().sumOf { (it.size - 1).coerceAtLeast(0) } } catch (_: Exception) { 0 }
@@ -1342,7 +1384,7 @@ class MainActivity : AppCompatActivity() {
 
     val sum = card(learnBox, padH = 12, padV = 10, topMargin = 8, radius = 14)
     sum.addView(tv("Summary", 14f, bold = true))
-    sum.addView(tv("Knowledge ${knowledge.size} · Rules ${rulesAll.size} · Lessons ${lessons.size} · Behaviors ${behaviorsAll.size}", 12f, TXT))
+    sum.addView(tv("Knowledge ${knowledge.size} · Rules ${rulesAll.size} · Lessons ${lessons.size} · Behaviors ${behaviorsAll.size} · Guides ${guidesAll.size}", 12f, TXT))
     sum.addView(tv("Duplicates: $dupCount${if (dupCount > 0) " (facts $dupFacts, rules $dupRules)" else ""}", 11f, if (dupCount > 0) WARN else GOOD))
     val sumRow = LinearLayout(this); sumRow.orientation = LinearLayout.HORIZONTAL
     sumRow.addView(smallBtn("Clean Duplicates", if (dupCount > 0) ACC2 else SURF) {
@@ -1386,6 +1428,7 @@ class MainActivity : AppCompatActivity() {
     val showRules = learnFilter == "All" || learnFilter == "Rules"
     val showLessons = learnFilter == "All" || learnFilter == "Lessons"
     val showBehaviors = learnFilter == "All" || learnFilter == "Behaviors"
+    val showGuides = learnFilter == "All" || learnFilter == "Guides"
 
     if (showKnowledge) {
       val list = knowledge.filter { learnMatches(it.text + " " + it.cat) }
@@ -1490,6 +1533,41 @@ class MainActivity : AppCompatActivity() {
       }
     }
 
+    if (showGuides) {
+      val list = guidesAll.filter { learnMatches(it.title + " " + it.summary + " " + it.sourceType + " " + it.sourceUri + " " + it.extractedText) }
+      sectionCard("guides", "Guides / Teach", "Guides learned from images, PDFs, files, web URLs, and video links. Saara uses them as step-by-step procedures.", list.size) { box ->
+        val addRow = LinearLayout(this); addRow.orientation = LinearLayout.HORIZONTAL
+        addRow.addView(smallBtn("Teach guide", ACC2) { showLearnGuideDialog() }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        addRow.addView(smallBtn("Learn from URL", SURF) { showLearnUrlDialog() }, LinearLayout.LayoutParams(-2, -2))
+        box.addView(addRow)
+        box.addView(tv("Tip: share a YouTube/Instagram/web link, PDF, or screenshot to Saara and choose ‘Learn guide’.", 10f, SUB))
+        for (g in list.take(60)) {
+          val row = LinearLayout(this); row.orientation = LinearLayout.VERTICAL; row.setPadding(dp(8), dp(6), dp(8), dp(6)); row.background = bg(SURF2, 10)
+          val top = LinearLayout(this); top.gravity = Gravity.CENTER_VERTICAL
+          top.addView(tv(g.title.take(120), 13f, TXT, true), LinearLayout.LayoutParams(0, -2, 1f))
+          row.addView(top)
+          val meta = tv("${g.sourceType.uppercase()} · ${g.stepsJson.let { db.parseGuideSteps(it).size }} steps · ${hhmm(g.updatedTs)}", 10f, SUB)
+          row.addView(meta)
+          if (g.summary.isNotBlank()) row.addView(tv(g.summary.take(220), 11f, SUB))
+          if (g.sourceUri.isNotBlank()) row.addView(tv(g.sourceUri.take(180), 10f, SUB))
+          val acts = LinearLayout(this); acts.orientation = LinearLayout.HORIZONTAL; acts.setPadding(0, dp(4), 0, 0)
+          acts.addView(smallBtn("View", SURF) { showGuideDetails(g.id) }, LinearLayout.LayoutParams(-2,-2).apply { rightMargin = dp(6) })
+          acts.addView(smallBtn("Use now", ACC2) {
+            val prompt = "Use learned guide #${g.id} (${g.title}). Retrieve its full steps and execute them in order for my current request. Verify each step and respect confirmations/safety."
+            val s = VoiceService.instance
+            if (s != null) { s.sendText(prompt); toast("Sent guide to Saara") } else { Bus.add("you", prompt, true); toast("Start Saara to execute this guide") }
+          }, LinearLayout.LayoutParams(-2,-2).apply { rightMargin = dp(6) })
+          acts.addView(smallBtn("Edit", SURF) { showGuideEditDialog(g.id) }, LinearLayout.LayoutParams(-2,-2).apply { rightMargin = dp(6) })
+          acts.addView(smallBtn("Delete", SURF) {
+            AlertDialog.Builder(this).setMessage("Delete guide '${g.title.take(80)}'?").setPositiveButton("Delete") { _, _ -> db.guideDelete(g.id); rebuildLearning() }.setNegativeButton("Cancel", null).show()
+          }, LinearLayout.LayoutParams(-2,-2))
+          row.addView(acts)
+          box.addView(row, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(6) })
+        }
+        if (list.isEmpty()) box.addView(tv("No guides learned yet. Tap Teach guide or share a link/PDF/image to Saara.", 11f, SUB))
+      }
+    }
+
     if (showKnowledge) {
       val conflicts = try { db.factConflicts() } catch (_: Exception) { emptyList() }
       if (conflicts.isNotEmpty()) {
@@ -1515,6 +1593,273 @@ class MainActivity : AppCompatActivity() {
   }
 
   // ---------- URL IMPORT ----------
+  private fun handleSharedTeachIntent(i: Intent) {
+    val action = i.action
+    val mime = i.type ?: "*/*"
+    val text = i.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+    val subject = i.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+    val uris = ArrayList<Uri>()
+    if (action == Intent.ACTION_SEND_MULTIPLE) {
+      val list = try { i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) } catch (_: Exception) { null }
+      if (list != null) uris.addAll(list.filterNotNull())
+    } else {
+      val u = try { i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) } catch (_: Exception) { null }
+      if (u != null) uris.add(u)
+    }
+    // ClipData may contain additional URIs/permission grants.
+    val cd = i.clipData
+    if (cd != null) {
+      for (idx in 0 until cd.itemCount) {
+        val u = cd.getItemAt(idx)?.uri
+        if (u != null && !uris.contains(u)) uris.add(u)
+      }
+    }
+    uris.forEach { u -> try { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {} }
+
+    val url = extractHttpUrl(text) ?: text.takeIf { GuideIngestor.isWebUrl(it) }
+    when {
+      uris.isNotEmpty() -> {
+        val label = if (uris.size == 1) (GuideIngestor.displayName(this, uris[0]).ifBlank { "shared file" }) else "${uris.size} shared items"
+        AlertDialog.Builder(this).setTitle("Teach Saara this guide?")
+          .setMessage("Saara can learn instructions from $label and save the steps for later execution.\n\nChoose what to do.")
+          .setPositiveButton("Learn guide") { _, _ -> ingestSharedUris(uris, mime, subject.ifBlank { text.take(120) }) }
+          .setNegativeButton("Cancel", null)
+          .setNeutralButton("Analyze only") { _, _ -> analyzeSharedUrisOnly(uris) }
+          .show()
+      }
+      url != null -> {
+        val kind = if (GuideIngestor.isVideoUrl(url)) "video link" else "web link"
+        AlertDialog.Builder(this).setTitle("Teach Saara from this link?")
+          .setMessage("Saara can learn instructions from this $kind:\n${url.take(300)}\n\nFor video links, Saara will only use accessible metadata/captions/description and will ask for transcript/screenshots if steps are unavailable.")
+          .setPositiveButton("Learn guide") { _, _ -> startGuideIngestFromUrl(url, subject.ifBlank { text }) }
+          .setNegativeButton("Cancel", null)
+          .setNeutralButton("Save link only") { _, _ -> fetchAndSaveUrl(url) }
+          .show()
+      }
+      text.isNotBlank() -> {
+        AlertDialog.Builder(this).setTitle("Teach Saara this text?")
+          .setMessage("Save this shared text as a learned guide/workflow?")
+          .setPositiveButton("Learn guide") { _, _ -> ingestSharedTextAsGuide(text, subject) }
+          .setNegativeButton("Cancel", null)
+          .show()
+      }
+    }
+  }
+
+  private fun analyzeSharedUrisOnly(uris: List<Uri>) {
+    // Preserve existing behavior: analyze first image as photo.
+    val first = uris.firstOrNull() ?: return
+    handlePhotoUri(first, "shared")
+  }
+
+  private fun ingestSharedUris(uris: List<Uri>, mime: String, note: String) {
+    toast("Learning guide… Saara will extract steps and save them locally.")
+    Bus.add("system", "Learning guide from ${uris.size} shared item(s)…", true)
+    knowledgeExecutor.execute {
+      var ok = 0
+      val errors = mutableListOf<String>()
+      for ((idx, uri) in uris.withIndex()) {
+        try {
+          val draft = GuideIngestor.ingestUri(this, uri, mimeHint = mime, userNote = note)
+          val id = Db.get(this).guideAdd(draft.title, draft.sourceType, draft.sourceUri, draft.summary, draft.stepsJson(), draft.extractedText)
+          ok++
+          val warn = if (draft.warnings.isEmpty()) "" else "\nWarnings: ${draft.warnings.joinToString(" | ").take(300)}"
+          val msg = "Learned guide #$id: ${draft.title} (${draft.steps.size} steps).${warn}"
+          runOnUiThread { Bus.add("system", msg, true) }
+        } catch (e: Exception) {
+          errors.add("${GuideIngestor.displayName(this, uri).ifBlank { "item ${idx + 1}" }}: ${e.message?.take(180)}")
+        }
+      }
+      runOnUiThread {
+        if (ok > 0) { toast("Learned $ok guide(s)"); rebuildLearning() }
+        if (errors.isNotEmpty()) {
+          val msg = "Some items could not be learned:\n" + errors.joinToString("\n").take(900)
+          Bus.add("system", msg, true)
+          AlertDialog.Builder(this).setTitle("Guide learning issue").setMessage(msg).setPositiveButton("OK", null).show()
+        }
+      }
+    }
+  }
+
+  private fun startGuideIngestFromUrl(url: String, note: String = "") {
+    val u = url.trim()
+    if (!u.startsWith("http://") && !u.startsWith("https://")) { toast("Enter a valid http:// or https:// URL"); return }
+    toast("Learning guide from link…")
+    Bus.add("system", "Learning guide from link: ${u.take(180)}", true)
+    knowledgeExecutor.execute {
+      try {
+        val draft = GuideIngestor.ingestUrl(this, u, userNote = note)
+        val id = Db.get(this).guideAdd(draft.title, draft.sourceType, draft.sourceUri, draft.summary, draft.stepsJson(), draft.extractedText)
+        val warn = if (draft.warnings.isEmpty()) "" else "\nWarnings: ${draft.warnings.joinToString(" | ").take(400)}"
+        runOnUiThread {
+          Bus.add("system", "Learned guide #$id: ${draft.title} (${draft.steps.size} steps).${warn}", true)
+          if (draft.warnings.isNotEmpty()) {
+            AlertDialog.Builder(this).setTitle("Guide learned with notes").setMessage("${draft.title}\n\n${draft.summary.take(500)}\n\n${draft.warnings.joinToString("\n").take(700)}").setPositiveButton("OK", null).show()
+          } else {
+            toast("Guide learned: ${draft.title.take(60)}")
+          }
+          rebuildLearning()
+        }
+      } catch (e: Exception) {
+        runOnUiThread {
+          val msg = "Could not learn guide from link: ${e.message?.take(300)}"
+          Bus.add("system", msg, true)
+          AlertDialog.Builder(this).setTitle("Guide learning failed").setMessage(msg).setPositiveButton("OK", null).show()
+        }
+      }
+    }
+  }
+
+  private fun ingestSharedTextAsGuide(text: String, subject: String) {
+    toast("Learning guide from text…")
+    knowledgeExecutor.execute {
+      try {
+        val titleHint = subject.ifBlank { text.lineSequence().firstOrNull { it.isNotBlank() }?.take(80) ?: "Text guide" }
+        val prompt = """Extract a reusable guide/workflow from this text. Return ONLY JSON: {"title":"...","summary":"...","steps":["..."],"extracted_text":"..."}.
+Text:
+${text.take(12000)}"""
+        val raw = ModelRouter.generateContentWithFallback(this, ModelTask.TEXT, prompt, temperature = 0.1, maxOutputTokens = 1200).text
+        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val obj = org.json.JSONObject(cleaned)
+        val title = obj.optString("title").ifBlank { titleHint }.take(160)
+        val summary = obj.optString("summary").take(1000)
+        val stepsArr = obj.optJSONArray("steps") ?: org.json.JSONArray()
+        val steps = (0 until stepsArr.length()).mapNotNull { stepsArr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+        val extracted = obj.optString("extracted_text").ifBlank { text.take(4000) }
+        val id = Db.get(this).guideAdd(title, "file", "shared_text", summary, org.json.JSONArray(steps).toString(), extracted)
+        runOnUiThread {
+          Bus.add("system", "Learned guide #$id: $title (${steps.size} steps).", true)
+          toast("Guide learned")
+          rebuildLearning()
+        }
+      } catch (e: Exception) {
+        // fallback: save raw text as guide
+        val title = subject.ifBlank { "Text guide" }
+        val id = Db.get(this).guideAdd(title, "file", "shared_text", text.take(220), org.json.JSONArray().toString(), text.take(8000))
+        runOnUiThread {
+          Bus.add("system", "Saved guide #$id with raw text (structuring failed: ${e.message?.take(120)}).", true)
+          rebuildLearning()
+        }
+      }
+    }
+  }
+
+  private fun showLearnGuideDialog() {
+    val options = arrayOf("From web/video URL", "From image (gallery)", "From PDF/file", "From camera photo")
+    AlertDialog.Builder(this).setTitle("Teach Saara a guide")
+      .setItems(options) { _, which ->
+        when (which) {
+          0 -> showLearnUrlDialog()
+          1 -> pickImageForGuide()
+          2 -> pickFileForGuide()
+          3 -> capturePhotoForGuide()
+        }
+      }.setNegativeButton("Cancel", null).show()
+  }
+
+  private fun showLearnUrlDialog() {
+    val input = edit("Paste web URL or video URL (YouTube/Instagram)")
+    input.setSingleLine(true)
+    AlertDialog.Builder(this).setTitle("Learn guide from URL")
+      .setMessage("Saara will fetch accessible page/video info and extract actionable steps. If captions/transcript are not accessible, Saara will tell you what is missing.")
+      .setView(input)
+      .setPositiveButton("Learn") { _, _ ->
+        val url = input.text.toString().trim()
+        val found = extractHttpUrl(url) ?: url
+        if (!found.startsWith("http://") && !found.startsWith("https://")) toast("Enter a valid URL") else startGuideIngestFromUrl(found)
+      }
+      .setNegativeButton("Cancel", null)
+      .show()
+  }
+
+  @Suppress("DEPRECATION")
+  private fun pickImageForGuide() {
+    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+    try { startActivityForResult(i, 31) } catch (_: Exception) { toast("Cannot open gallery") }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun pickFileForGuide() {
+    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+    i.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "text/plain", "text/*", "text/csv", "application/json", "application/xml", "text/html"))
+    try { startActivityForResult(i, 32) } catch (_: Exception) { toast("Cannot open file picker") }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun capturePhotoForGuide() {
+    if (!has(Manifest.permission.CAMERA)) { requestPermissions(arrayOf(Manifest.permission.CAMERA), 3); toast("Grant camera permission then try again"); return }
+    val cv = android.content.ContentValues().apply {
+      put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "saara_guide_${System.currentTimeMillis()}.jpg")
+      put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+    }
+    guideCaptureUri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+    val i = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).putExtra(android.provider.MediaStore.EXTRA_OUTPUT, guideCaptureUri)
+    try { startActivityForResult(i, 33) } catch (_: Exception) { toast("Camera capture unavailable") }
+  }
+
+  private fun ingestGuideUri(uri: Uri, mime: String?, note: String = "") {
+    toast("Learning guide from file…")
+    Bus.add("system", "Learning guide from file: ${GuideIngestor.displayName(this, uri).ifBlank { uri.lastPathSegment ?: "file" }}", true)
+    knowledgeExecutor.execute {
+      try {
+        val draft = GuideIngestor.ingestUri(this, uri, mimeHint = mime, userNote = note)
+        val id = Db.get(this).guideAdd(draft.title, draft.sourceType, draft.sourceUri, draft.summary, draft.stepsJson(), draft.extractedText)
+        val warn = if (draft.warnings.isEmpty()) "" else "\nWarnings: ${draft.warnings.joinToString(" | ").take(400)}"
+        runOnUiThread {
+          Bus.add("system", "Learned guide #$id: ${draft.title} (${draft.steps.size} steps).${warn}", true)
+          if (draft.warnings.isNotEmpty()) AlertDialog.Builder(this).setTitle("Guide learned with notes").setMessage("${draft.title}\n\n${draft.summary.take(400)}\n\n${draft.warnings.joinToString("\n").take(700)}").setPositiveButton("OK", null).show()
+          else toast("Guide learned: ${draft.title.take(60)}")
+          rebuildLearning()
+        }
+      } catch (e: Exception) {
+        runOnUiThread {
+          val msg = "Could not learn guide: ${e.message?.take(350)}"
+          Bus.add("system", msg, true)
+          AlertDialog.Builder(this).setTitle("Guide learning failed").setMessage(msg + "\n\nYou can try a clearer screenshot, export the PDF as images, or paste the text/URL.").setPositiveButton("OK", null).show()
+        }
+      }
+    }
+  }
+
+  private fun showGuideDetails(id: Long) {
+    val g = Db.get(this).guideGet(id) ?: return
+    val steps = Db.get(this).parseGuideSteps(g.stepsJson)
+    val msg = buildString {
+      append(g.summary.take(800))
+      append("\n\nSource: ").append(g.sourceType).append(if (g.sourceUri.isNotBlank()) " · ${g.sourceUri}" else "")
+      append("\n\nSteps:\n")
+      if (steps.isEmpty()) append("(No structured steps extracted)")
+      else steps.forEachIndexed { i, s -> append(i + 1).append(". ").append(s).append('\n') }
+      if (g.extractedText.isNotBlank()) append("\nDetails:\n").append(g.extractedText.take(2500))
+    }
+    AlertDialog.Builder(this).setTitle(g.title.take(120)).setMessage(msg.take(6000))
+      .setPositiveButton("OK", null)
+      .setNeutralButton("Use now") { _, _ ->
+        val s = VoiceService.instance
+        val prompt = "Use learned guide #${g.id} (${g.title}). Retrieve its full steps and execute them in order for my current request. Verify each step and respect confirmations/safety."
+        if (s != null) s.sendText(prompt) else { Bus.add("you", prompt, true); toast("Start Saara to execute this guide") }
+      }
+      .show()
+  }
+
+  private fun showGuideEditDialog(id: Long) {
+    val g = Db.get(this).guideGet(id) ?: return
+    val layout = LinearLayout(this); layout.orientation = LinearLayout.VERTICAL; layout.setPadding(dp(16), dp(8), dp(16), dp(8))
+    val title = edit("Title"); title.setText(g.title)
+    val summary = edit("Summary"); summary.setText(g.summary); summary.minLines = 2
+    val steps = edit("Steps (one per line)"); steps.setText(Db.get(this).parseGuideSteps(g.stepsJson).joinToString("\n")); steps.minLines = 5
+    val details = edit("Extracted details / notes"); details.setText(g.extractedText); details.minLines = 3
+    listOf(title, summary, steps, details).forEach { layout.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
+    AlertDialog.Builder(this).setTitle("Edit guide").setView(layout)
+      .setPositiveButton("Save") { _, _ ->
+        val stepList = steps.text.toString().lines().map { it.trim().removePrefix("-").removePrefix("*").trim().replace(Regex("^\\d+[.)]\\s*"), "") }.filter { it.isNotBlank() }
+        Db.get(this).guideUpdate(g.id, title.text.toString(), summary.text.toString(), org.json.JSONArray(stepList).toString(), details.text.toString())
+        rebuildLearning(); toast("Guide updated")
+      }
+      .setNegativeButton("Cancel", null)
+      .show()
+  }
+
   private fun extractHttpUrl(text: String): String? = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE).find(text)?.value?.trimEnd('.', ',', ')', ']')
 
   private fun fetchAndSaveUrl(url: String) {
