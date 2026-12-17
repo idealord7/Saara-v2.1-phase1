@@ -170,7 +170,7 @@ Source:
 ${text.take(12000)}
 """.trim()
     val raw = try {
-      ModelRouter.generateContentWithFallback(c, ModelTask.TEXT, prompt, temperature = 0.1, maxOutputTokens = 1400).text
+      ModelRouter.generateContentWithFallback(c, ModelTask.COMPLEX, prompt, temperature = 0.1, maxOutputTokens = 1400).text
     } catch (e: Exception) {
       // Fallback: store raw extracted text as a single-step/note guide.
       val fallbackSummary = "Extracted content saved from $sourceType source. Structuring failed: ${e.message?.take(120)}"

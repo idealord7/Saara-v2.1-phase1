@@ -1718,7 +1718,7 @@ class MainActivity : AppCompatActivity() {
         val prompt = """Extract a reusable guide/workflow from this text. Return ONLY JSON: {"title":"...","summary":"...","steps":["..."],"extracted_text":"..."}.
 Text:
 ${text.take(12000)}"""
-        val raw = ModelRouter.generateContentWithFallback(this, ModelTask.TEXT, prompt, temperature = 0.1, maxOutputTokens = 1200).text
+        val raw = ModelRouter.generateContentWithFallback(this, ModelTask.COMPLEX, prompt, temperature = 0.1, maxOutputTokens = 1200).text
         val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         val obj = org.json.JSONObject(cleaned)
         val title = obj.optString("title").ifBlank { titleHint }.take(160)
