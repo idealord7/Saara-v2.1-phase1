@@ -164,8 +164,7 @@ object Tools {
           val q = a.optString("query").trim()
           val list = Db.get(c).guidesFor(q, 20)
           if (list.isEmpty()) "No learned guides found" + if (q.isNotBlank()) " for '$q'" else "."
-          else list.joinToString("
-") { g -> "#${g.id} [${g.sourceType}] ${g.title} — ${g.summary.take(120)}" }
+          else list.joinToString("\n") { g -> "#${g.id} [${g.sourceType}] ${g.title} — ${g.summary.take(120)}" }
         }
         "get_learned_guide" -> {
           val id = a.optLong("id", 0L)
@@ -177,24 +176,16 @@ object Tools {
           }
           if (g == null) "No matching learned guide found. Use list_learned_guides or provide id/query."
           else buildString {
-            append("Guide #").append(g.id).append(" [").append(g.sourceType).append("]
-")
-            append("Title: ").append(g.title).append('
-')
-            if (g.sourceUri.isNotBlank()) append("Source: ").append(g.sourceUri).append('
-')
-            if (g.summary.isNotBlank()) append("Summary: ").append(g.summary).append('
-')
+            append("Guide #").append(g.id).append(" [").append(g.sourceType).append("]\n")
+            append("Title: ").append(g.title).append('\n')
+            if (g.sourceUri.isNotBlank()) append("Source: ").append(g.sourceUri).append('\n')
+            if (g.summary.isNotBlank()) append("Summary: ").append(g.summary).append('\n')
             val steps = Db.get(c).parseGuideSteps(g.stepsJson)
             if (steps.isNotEmpty()) {
-              append("Steps:
-")
-              steps.forEachIndexed { i, s -> append(i + 1).append(". ").append(s).append('
-') }
+              append("Steps:\n")
+              steps.forEachIndexed { i, s -> append(i + 1).append(". ").append(s).append('\n') }
             }
-            if (g.extractedText.isNotBlank()) append("Extracted details:
-").append(g.extractedText.take(4000)).append('
-')
+            if (g.extractedText.isNotBlank()) append("Extracted details:\n").append(g.extractedText.take(4000)).append('\n')
             append("Execution rule: follow steps in order, verify screen/state before each step, respect confirmations/safety, and report clearly if a step fails.")
           }.take(6000)
         }
@@ -206,7 +197,7 @@ object Tools {
           val stepsRaw = a.optString("steps").trim()
           val extracted = a.optString("extracted_text").trim()
           val steps = stepsRaw.lines().flatMap { it.split(";") }
-            .map { it.trim().removePrefix("-").removePrefix("*").trim().replace(Regex("^\d+[.)]\s*"), "") }
+            .map { it.trim().removePrefix("-").removePrefix("*").trim().replace(Regex("^\\d+[.)]\\s*"), "") }
             .filter { it.isNotBlank() }
           val id = Db.get(c).guideAdd(title, sourceType, sourceUri, summary, JSONArray(steps).toString(), extracted)
           "Saved learned guide #$id: $title (${steps.size} steps)"
