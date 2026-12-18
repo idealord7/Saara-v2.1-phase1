@@ -189,6 +189,12 @@ class MainActivity : AppCompatActivity() {
 
   private fun handleIntentActions(i: Intent?) {
     if (i == null) return
+    if (i.getBooleanExtra("finish_all", false)) {
+      i.removeExtra("finish_all")
+      try { finishAffinity() } catch (_: Exception) {}
+      finishAndRemoveTask()
+      return
+    }
     if (i.getBooleanExtra("request_screen_share", false)) {
       i.removeExtra("request_screen_share")
       window.decorView.post { toggleScreen() }
@@ -218,6 +224,10 @@ class MainActivity : AppCompatActivity() {
   override fun onCreate(b: Bundle?) {
     try {
       super.onCreate(b)
+      if (intent?.getBooleanExtra("finish_all", false) == true) {
+        handleIntentActions(intent)
+        return
+      }
       assistantLaunch = isAssistantLaunch(intent)
       onCreateInner(b)
       if (assistantLaunch) { assistantLaunch = false; startAssistantFlow(intent) }

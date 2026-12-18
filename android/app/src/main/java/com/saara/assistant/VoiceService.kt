@@ -692,6 +692,10 @@ class VoiceService : Service() {
       }
     }
 
+    if (!visible && Bus.screenOn) {
+      Bus.diag("bubble", "Screen sharing stopped because bubble was ${if (!present) "hidden" else "docked to edge"}.")
+      stopScreen(true)
+    }
     if (bubbleMicGateEnabled()) {
       if (!visible) {
         Bus.diag("bubble", "Bubble ${if (!present) "hidden" else "docked to edge"} — mic paused by Bubble-Visibility Mic Gating.")
@@ -736,7 +740,7 @@ class VoiceService : Service() {
         override fun onMicToggle() { toggleMic() }
         override fun onScreenToggle() { toggleScreenShareFromOverlay() }
         override fun onAssistantToggle() { toggleAssistantFromOverlay() }
-        override fun onCloseRequested() { hideChatHeadByUser() }
+        override fun onCloseRequested() { requestFullShutdownFromBubble() }
         override fun isMicOn(): Boolean = this@VoiceService.isMicOn()
         override fun isScreenOn(): Boolean = Bus.screenOn
         override fun isActive(): Boolean = isSaraActive
@@ -767,6 +771,26 @@ class VoiceService : Service() {
     Bus.diag("ui", "Floating bubble hidden for this session. It will return on next start if enabled in Settings.")
     updateOverlay()
     Bus.ping()
+  }
+
+  fun requestFullShutdownFromBubble() {
+    Bus.diag("ui", "Bubble drag-to-close: terminating Saara.")
+    try { chatHead?.hide(); chatHead = null } catch (_: Exception) {}
+    try { overlay?.hide() } catch (_: Exception) {}
+    try { stopScreen(false) } catch (_: Exception) {}
+    try { cam?.stop(); cam = null; Bus.camOn = false } catch (_: Exception) {}
+    try { BubbleStandbyService.stop(this) } catch (_: Exception) {}
+    try {
+      val i = Intent(this, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        .putExtra("finish_all", true)
+      startActivity(i)
+    } catch (_: Exception) {}
+    try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+    try { stopSelf() } catch (_: Exception) {}
+    main.postDelayed({
+      try { android.os.Process.killProcess(android.os.Process.myPid()) } catch (_: Exception) {}
+    }, 450L)
   }
 
   private fun sessionContinuityEnabled() = Prefs.on(this, "f_session_continuity", true)
