@@ -151,6 +151,19 @@ object Tools {
     val confirmation = TaskControl.confirmationFor(name, a)
     if (confirmation != null && !TaskControl.isApproved()) return TaskControl.request(confirmation, TaskControl.actionKey(name, a))
     try { Db.get(c).recall(Bus.lastUser, 6) } catch (_: Exception) {} // pre-task memory touch/prune
+    val goal = Bus.lastUser.take(500)
+    if (name !in readOnly) {
+      try {
+        if (DualBrainCoordinator.shouldPeerReview(c, name, a, goal)) {
+          val screen = "" // screen snapshot text not directly available here; reviewer uses goal/args
+          val review = DualBrainCoordinator.peerReviewBeforeAction(c, goal, name, a, screen.take(1200))
+          if (review.needsUser || !review.approved) {
+            DualBrainCoordinator.emitCallback("needs_user_confirmation", review.reviewer.ifBlank { "B" }, goal, review.message)
+            return "ACTION_BLOCKED_BY_PEER_REVIEW: ${review.message}. Ask the user clearly and wait for confirmation/correction before retrying."
+          }
+        }
+      } catch (_: Exception) { /* local fallback handled in coordinator */ }
+    }
     val started = System.currentTimeMillis()
     val result = try {
       when (name) {
@@ -256,6 +269,12 @@ object Tools {
     val ok = !result.startsWith("error") && !result.startsWith("unknown") && !result.startsWith("timeout") && !result.contains("permission missing", true)
     if (name !in readOnly && Prefs.on(c, "learn_tasks", true)) {
       try { TaskLearning.note(c, Bus.lastUser, name, a, result) } catch (_: Exception) {}
+    if (!ok && name !in readOnly) {
+      val low = result.lowercase()
+      if (low.contains("voice_feedback_required") || low.contains("action_blocked") || low.contains("not found") || low.contains("failed") || low.contains("error")) {
+        try { DualBrainCoordinator.emitCallback("tool_failure", ModelRouter.lastBrainUsed(c), Bus.lastUser, "$name failed: ${result.take(180)}") } catch (_: Exception) {}
+      }
+    }
     }
     if (Prefs.on(c, "f_post_verify", true) && name in setOf("ui_action","device_control","send_direct_message","reply_notification","request_screen_share","stop_screen_share")) {
       try { PostTaskVerifier.verify(c, Bus.lastUser, name, a.toString(), result, ok) } catch (_: Exception) {}

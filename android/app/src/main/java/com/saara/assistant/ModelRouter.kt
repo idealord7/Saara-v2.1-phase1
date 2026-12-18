@@ -23,6 +23,17 @@ object ModelRouter {
     .callTimeout(45, TimeUnit.SECONDS)
     .build()
 
+  fun brainAKey(c: Context): String = Prefs.secure(c).getString("brain_a_api_key", null)?.trim()?.takeIf { it.isNotBlank() }
+    ?: Prefs.secure(c).getString("apiKey", "")?.trim().orEmpty()
+  fun brainBKey(c: Context): String = Prefs.secure(c).getString("brain_b_api_key", "")?.trim().orEmpty()
+  fun brainKey(c: Context, brain: String): String = if (brain.equals("B", true)) brainBKey(c).ifBlank { brainAKey(c) } else brainAKey(c)
+  fun hasDualBrain(c: Context): Boolean = brainAKey(c).isNotBlank() && brainBKey(c).isNotBlank()
+  fun lastBrainUsed(c: Context): String = Prefs.plain(c).getString("brain_last_used", "A") ?: "A"
+  private fun recordBrainStatus(c: Context, brain: String, status: String) {
+    Prefs.plain(c).edit().putString("brain_last_used", brain).putString("brain_last_status_$brain", status.take(300)).putLong("brain_last_status_ts_$brain", System.currentTimeMillis()).apply()
+  }
+  fun brainStatus(c: Context, brain: String): String = Prefs.plain(c).getString("brain_last_status_$brain", "") ?: ""
+
   val DEFAULT_LIVE = listOf(
     "gemini-3.1-flash-live-preview",
     "gemini-2.5-flash-native-audio-preview-12-2025"
@@ -150,69 +161,101 @@ object ModelRouter {
     imageB64: String? = null,
     preferredModel: String? = null,
     temperature: Double = 0.4,
-    maxOutputTokens: Int = 512
+    maxOutputTokens: Int = 512,
+    preferredBrain: String = "A"
   ): ModelResult {
-    val apiKey = Prefs.secure(c).getString("apiKey", "") ?: ""
-    if (apiKey.isBlank()) throw RuntimeException("Gemini API key missing")
+    val primaryBrain = if (preferredBrain.equals("B", true)) "B" else "A"
+    val secondaryBrain = if (primaryBrain == "A") "B" else "A"
+    val brains = LinkedHashSet<String>().apply {
+      add(primaryBrain)
+      if (hasDualBrain(c)) add(secondaryBrain)
+    }
+    val firstKey = brainKey(c, primaryBrain)
+    if (firstKey.isBlank() && brainKey(c, secondaryBrain).isBlank()) throw RuntimeException("Gemini API key missing")
     val auto = autoFallbackEnabled(c)
-    var candidates = if (auto) candidatesFor(c, task, preferredModel) else listOf(preferredModel ?: candidatesFor(c, task).firstOrNull() ?: DEFAULT_TEXT_FAST.first())
+    val baseCandidates = if (auto) candidatesFor(c, task, preferredModel) else listOf(preferredModel ?: candidatesFor(c, task).firstOrNull() ?: DEFAULT_TEXT_FAST.first())
     val retries = retryCount(c)
     val delay = retryDelayMs(c)
     val attempts = ArrayList<ModelAttempt>()
     var lastErr: Exception? = null
-    var refreshed = false
-    var idx = 0
-    while (idx < candidates.size) {
-      val model = candidates[idx]
-      val maxTry = if (auto) retries + 1 else 1
-      for (attempt in 1..maxTry) {
-        val t0 = System.currentTimeMillis()
-        try {
-          val text = generateOnce(apiKey, model, prompt, system, imageB64, temperature, maxOutputTokens)
-          val ms = System.currentTimeMillis() - t0
-          attempts.add(ModelAttempt(model, task, true, ms = ms))
-          val status = if (idx > 0 || attempt > 1) "Model fallback used: $model for ${task.name.lowercase()} after ${attempts.size - 1} failed attempt(s)." else "Model used: $model (${task.name.lowercase()})."
-          Prefs.plain(c).edit().putString("model_last_used", model).putString("model_last_status", status).putLong("model_last_status_ts", System.currentTimeMillis()).apply()
-          if (idx > 0 || attempt > 1) Bus.add("system", status, true)
-          return ModelResult(text, model, attempts)
-        } catch (e: Exception) {
-          val ms = System.currentTimeMillis() - t0
-          val msg = e.message ?: e.javaClass.simpleName
-          attempts.add(ModelAttempt(model, task, false, msg, ms))
-          lastErr = e
-          val transient = isTransientError(msg)
-          val unavailable = isModelUnavailable(msg)
-          Prefs.plain(c).edit().putString("model_last_status", "Model $model failed (${task.name.lowercase()}): ${msg.take(180)}").putLong("model_last_status_ts", System.currentTimeMillis()).apply()
-          if (!auto) throw e
-          if (attempt < maxTry && transient && !unavailable) {
-            Bus.add("system", "Model $model busy/error, retrying ($attempt/$maxTry)...", true)
-            try { Thread.sleep((delay.toLong() * attempt).coerceAtMost(5000L)) } catch (_: Exception) {}
-            continue
-          }
-          if ((transient || unavailable) && idx < candidates.lastIndex) {
-            Bus.add("system", "Model $model unavailable (${msg.take(120)}). Switching to ${candidates[idx + 1]}...", true)
-            break
-          }
-          if (unavailable && !refreshed && auto) {
-            refreshed = true
-            val fresh = fetchSupportedModels(c).filter { it.isNotBlank() }
-            if (fresh.isNotEmpty()) {
-              val merged = LinkedHashSet<String>()
-              candidates.forEach { merged.add(it) }
-              fresh.filter { !it.contains("live", true) && !it.contains("tts", true) && !it.contains("image", true) }.forEach { merged.add(it) }
-              candidates = merged.toList()
-              Bus.add("system", "Detected ${fresh.size} supported models; retrying with available models...", true)
+
+    for ((brainIndex, brain) in brains.toList().withIndex()) {
+      val apiKey = brainKey(c, brain)
+      if (apiKey.isBlank()) continue
+      var candidates = ArrayList(baseCandidates)
+      var refreshed = false
+      var idx = 0
+      while (idx < candidates.size) {
+        val model = candidates[idx]
+        val maxTry = if (auto) retries + 1 else 1
+        var attempt = 1
+        while (attempt <= maxTry) {
+          val t0 = System.currentTimeMillis()
+          try {
+            val text = generateOnce(apiKey, model, prompt, system, imageB64, temperature, maxOutputTokens)
+            val ms = System.currentTimeMillis() - t0
+            attempts.add(ModelAttempt(model, task, true, ms = ms))
+            recordBrainStatus(c, brain, "OK: $model (${task.name.lowercase()})")
+            val switchedBrain = brainIndex > 0
+            val status = when {
+              switchedBrain -> "Brain $brain failover used: $model for ${task.name.lowercase()} after previous brain/key failure."
+              idx > 0 || attempt > 1 -> "Model fallback used: $model for ${task.name.lowercase()} after ${attempts.size - 1} failed attempt(s)."
+              else -> "Model used: $model (${task.name.lowercase()})."
+            }
+            Prefs.plain(c).edit().putString("model_last_used", model).putString("model_last_status", status).putLong("model_last_status_ts", System.currentTimeMillis()).apply()
+            if (switchedBrain || idx > 0 || attempt > 1) Bus.add("system", status, true)
+            return ModelResult(text, model, attempts)
+          } catch (e: Exception) {
+            val ms = System.currentTimeMillis() - t0
+            val msg = e.message ?: e.javaClass.simpleName
+            attempts.add(ModelAttempt(model, task, false, msg, ms))
+            lastErr = e
+            val transient = isTransientError(msg)
+            val unavailable = isModelUnavailable(msg)
+            val authOrQuota = msg.contains("401", true) || msg.contains("403", true) || msg.contains("429", true) || msg.contains("quota", true) || msg.contains("API key", true) || msg.contains("PERMISSION_DENIED", true) || msg.contains("RESOURCE_EXHAUSTED", true)
+            recordBrainStatus(c, brain, "Failed: ${msg.take(180)}")
+            Prefs.plain(c).edit().putString("model_last_status", "Brain $brain / $model failed (${task.name.lowercase()}): ${msg.take(180)}").putLong("model_last_status_ts", System.currentTimeMillis()).apply()
+            if (!auto && !hasDualBrain(c)) throw e
+            if (attempt < maxTry && transient && !unavailable && !authOrQuota) {
+              Bus.add("system", "Brain $brain model $model busy/error, retrying ($attempt/$maxTry)...", true)
+              try { Thread.sleep((delay.toLong() * attempt).coerceAtMost(5000L)) } catch (_: Exception) {}
+              attempt++
+              continue
+            }
+            if ((transient || unavailable) && idx < candidates.lastIndex) {
+              Bus.add("system", "Brain $brain model $model unavailable (${msg.take(120)}). Switching to ${candidates[idx + 1]}...", true)
               break
             }
-          }
-          if (!transient && !unavailable && idx < candidates.lastIndex) {
-            Bus.add("system", "Model $model failed (${msg.take(120)}). Trying ${candidates[idx + 1]}...", true)
+            if (unavailable && !refreshed && auto) {
+              refreshed = true
+              val fresh = fetchSupportedModelsForKey(apiKey).filter { it.isNotBlank() }
+              if (fresh.isNotEmpty()) {
+                val merged = LinkedHashSet<String>()
+                candidates.forEach { merged.add(it) }
+                fresh.filter { !it.contains("live", true) && !it.contains("tts", true) && !it.contains("image", true) }.forEach { merged.add(it) }
+                candidates = ArrayList(merged)
+                saveSupportedCache(c, candidates)
+                Bus.add("system", "Detected ${fresh.size} supported models; retrying with available models...", true)
+                idx = -1
+                break
+              }
+            }
+            if ((authOrQuota || transient || unavailable) && brainIndex < brains.size - 1) {
+              Bus.add("system", "Brain $brain failed (${msg.take(120)}). Failing over to Brain ${brains.toList()[brainIndex + 1]}...", true)
+              idx = candidates.size // break model loop, continue brain loop
+              break
+            }
+            if (!transient && !unavailable && idx < candidates.lastIndex) {
+              Bus.add("system", "Model $model failed (${msg.take(120)}). Trying ${candidates[idx + 1]}...", true)
+              break
+            }
+            if (brainIndex >= brains.size - 1) throw e
+            idx = candidates.size
             break
           }
-          throw e
         }
+        idx++
       }
-      idx++
     }
     throw lastErr ?: RuntimeException("No model available")
   }
@@ -253,8 +296,9 @@ object ModelRouter {
     }
   }
 
-  fun fetchSupportedModels(c: Context): List<String> {
-    val key = Prefs.secure(c).getString("apiKey", "") ?: ""
+  fun fetchSupportedModels(c: Context): List<String> = fetchSupportedModelsForKey(brainAKey(c)).also { if (it.isNotEmpty()) saveSupportedCache(c, it) }
+
+  fun fetchSupportedModelsForKey(key: String): List<String> {
     if (key.isBlank()) return emptyList()
     val out = LinkedHashSet<String>()
     try {
@@ -277,7 +321,6 @@ object ModelRouter {
           if (gen || live) out.add(name)
         }
       }
-      if (out.isNotEmpty()) saveSupportedCache(c, out.toList())
     } catch (_: Exception) {}
     return out.toList()
   }

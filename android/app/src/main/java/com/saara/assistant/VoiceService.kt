@@ -1713,7 +1713,7 @@ class VoiceService : Service() {
     if (!running) return
     if (!Bus.assistantOn) { ready = false; Bus.setStatus("Off"); return }
     ready = false
-    val key = Prefs.secure(this).getString("apiKey", "") ?: ""
+    val key = ModelRouter.brainAKey(this).ifBlank { ModelRouter.brainBKey(this) }
     if (key.isBlank()) { Bus.add("system", "API key missing. Add it in Settings.", true); stopSelf(); return }
     val primary = ModelRouter.primaryModel(this)
     liveCandidates = ModelRouter.candidatesFor(this, ModelTask.LIVE_VOICE, primary).ifEmpty { listOf(primary) }

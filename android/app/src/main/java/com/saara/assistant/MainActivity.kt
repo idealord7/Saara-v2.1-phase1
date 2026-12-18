@@ -1414,13 +1414,18 @@ ${ref.take(12000)}"""
         mc.addView(rowBtns, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
       },
 
-      arrayOf("gemini connection api key live model voice save settings fetch models pick model get free api key", "api", "key", "gemini", "connection", "voice") to { r ->
+      arrayOf("gemini connection api key live model voice save settings fetch models pick model get free api key brain a brain b dual failover", "api", "key", "gemini", "connection", "voice", "brain") to { r ->
         val c3 = card(r)
-        c3.addView(tv("Gemini connection", 16f, bold = true))
-        c3.addView(tv("Connect your Gemini API key, choose a live model, and select Saara's voice.", 12f, SUB))
-        val saved = !(Prefs.secure(this).getString("apiKey", "") ?: "").isBlank()
-        val key = edit(if (saved) "API key saved ✓ (type a new one to replace)" else "Paste Gemini API key", true)
-        c3.addView(tv("Gemini API key", 12f, SUB)); c3.addView(key)
+        c3.addView(tv("Gemini connection (Dual Brain)", 16f, bold = true))
+        c3.addView(tv("Brain A is the default Gemini key. Brain B is an optional second key for peer review/failover.", 12f, SUB))
+        val savedA = ModelRouter.brainAKey(this).isNotBlank()
+        val savedB = ModelRouter.brainBKey(this).isNotBlank()
+        val keyA = edit(if (savedA) "Brain A key saved ✓ (type to replace)" else "Paste Brain A Gemini API key", true)
+        val keyB = edit(if (savedB) "Brain B key saved ✓ (type to replace)" else "Paste Brain B Gemini API key (optional)", true)
+        c3.addView(tv("Brain A Gemini API key (default)", 12f, SUB)); c3.addView(keyA)
+        c3.addView(tv("Brain B Gemini API key (peer/failover)", 12f, SUB)); c3.addView(keyB)
+        val brainStatus = tv("Brain A: ${if (savedA) "set" else "missing"} · Brain B: ${if (savedB) "set" else "not set"} · Last used: ${ModelRouter.lastBrainUsed(this)}", 11f, SUB)
+        c3.addView(brainStatus)
         val model = edit("Live model"); model.setText(Prefs.plain(this).getString("model", "gemini-3.1-flash-live-preview"))
         var voiceName = Prefs.plain(this).getString("voice_normal", Prefs.plain(this).getString("voice", "Aoede")) ?: "Aoede"
         c3.addView(tv("Live / Primary model", 12f, SUB)); c3.addView(model)
@@ -1429,19 +1434,37 @@ ${ref.take(12000)}"""
           AlertDialog.Builder(this).setTitle("Live models").setItems(all.toTypedArray()) { _, w -> model.setText(all[w]) }.show()
         }
         val fetch = btn("Fetch live models for my key", SURF2) {
-          val k = key.text.toString().trim().ifBlank { Prefs.secure(this).getString("apiKey", "") ?: "" }
-          if (k.isBlank()) toast("Add your API key first") else fetchModels(k) { list -> if (list.isEmpty()) toast("No live models found (or key invalid)") else { fetchedModels.clear(); fetchedModels.addAll(list); toast("${list.size} model(s) found. Tap 'Pick model from list'.") } }
+          val k = keyA.text.toString().trim().ifBlank { ModelRouter.brainAKey(this) }
+          if (k.isBlank()) toast("Add Brain A API key first") else fetchModels(k) { list -> if (list.isEmpty()) toast("No live models found (or key invalid)") else { fetchedModels.clear(); fetchedModels.addAll(list); toast("${list.size} model(s) found. Tap 'Pick model from list'.") } }
         }
         val lp1 = LinearLayout.LayoutParams(-1, -2); lp1.topMargin = dp(8)
         c3.addView(pick, lp1); c3.addView(fetch, lp1)
+        val testBrains = btn("Test Brain keys / status", SURF2) {
+          Thread {
+            val a = keyA.text.toString().trim().ifBlank { ModelRouter.brainAKey(this) }
+            val b = keyB.text.toString().trim().ifBlank { ModelRouter.brainBKey(this) }
+            val aOk = a.isNotBlank() && ModelRouter.fetchSupportedModelsForKey(a).isNotEmpty()
+            val bOk = b.isNotBlank() && ModelRouter.fetchSupportedModelsForKey(b).isNotEmpty()
+            val msg = "Brain A: ${if (a.isBlank()) "missing" else if (aOk) "OK" else "error/quota/invalid"} · Brain B: ${if (b.isBlank()) "not set" else if (bOk) "OK" else "error/quota/invalid"}"
+            runOnUiThread { brainStatus.text = msg; toast(msg) }
+          }.start()
+        }
+        c3.addView(testBrains, lp1)
         val voiceBtn = btn("Default/Normal voice: $voiceName  ▾", SURF2) {}
         voiceBtn.setOnClickListener { AlertDialog.Builder(this).setTitle("Default / Normal Mode Voice").setItems(VOICES.toTypedArray()) { _, w -> voiceName = VOICES[w]; voiceBtn.text = "Default/Normal voice: $voiceName  ▾" }.show() }
         c3.addView(voiceBtn, lp1)
         val sb = btn("Save settings") {
           Prefs.plain(this).edit().putString("model", model.text.toString().trim()).putString("voice", voiceName).putString("voice_normal", voiceName).apply()
-          if (key.text.isNotBlank()) { Prefs.secure(this).edit().putString("apiKey", key.text.toString().trim()).apply(); key.text.clear(); key.hint = "API key saved ✓ (type a new one to replace)" }
+          val sec = Prefs.secure(this)
+          val ed = sec.edit()
+          if (keyA.text.isNotBlank()) { val v = keyA.text.toString().trim(); ed.putString("apiKey", v); ed.putString("brain_a_api_key", v) }
+          if (keyB.text.isNotBlank()) { ed.putString("brain_b_api_key", keyB.text.toString().trim()) }
+          ed.apply()
+          keyA.text.clear(); keyB.text.clear()
+          keyA.hint = "Brain A key saved ✓ (type to replace)"; keyB.hint = "Brain B key saved ✓ (type to replace)"
+          brainStatus.text = "Brain A: ${if (ModelRouter.brainAKey(this).isNotBlank()) "set" else "missing"} · Brain B: ${if (ModelRouter.brainBKey(this).isNotBlank()) "set" else "not set"} · Last used: ${ModelRouter.lastBrainUsed(this)}"
           VoiceService.instance?.refreshVoiceConfig("settings_save")
-          toast("Saved. Voice applies on reconnect; other live settings may need Stop/Start.")
+          toast("Saved. Brain failover/peer review uses these keys.")
         }
         c3.addView(sb, lp1)
         c3.addView(btn("Get free Gemini API key", SURF2) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/app/apikey"))) }, lp1)
@@ -1757,8 +1780,9 @@ ${ref.take(12000)}"""
       append("\nListener connected: ").append(if (SaaraNotifications.isConnected()) "YES" else "NO")
       append("\nNotification auto-reply: ").append(if (Prefs.on(this@MainActivity, "f_notif", false)) "ON" else "OFF")
       append("\nAI smart auto-reply: ").append(if (Prefs.on(this@MainActivity, "f_ai_reply", false)) "ON" else "OFF")
-      val key = Prefs.secure(this@MainActivity).getString("apiKey", "") ?: ""
-      append("\nGemini API key: ").append(if (key.isBlank()) "MISSING" else "SET")
+      append("\nBrain A API key: ").append(if (ModelRouter.brainAKey(this@MainActivity).isBlank()) "MISSING" else "SET")
+      append("\nBrain B API key: ").append(if (ModelRouter.brainBKey(this@MainActivity).isBlank()) "NOT SET" else "SET")
+      append("\nLast brain used: ").append(ModelRouter.lastBrainUsed(this@MainActivity))
     }
     val logs = AiAutoReply.logs()
     val body = if (logs.isEmpty()) "No auto-reply activity yet.\n\nTip: enable Notification access, Notification auto-reply, and AI smart auto-reply; set Gemini API key in Settings." else logs.joinToString("\n\n————————————\n\n")
@@ -2667,7 +2691,7 @@ ${text.take(12000)}"""
   }
 
   private fun startSaara() {
-    if ((Prefs.secure(this).getString("apiKey", "") ?: "").isBlank()) { toast("Paste your Gemini API key in Settings and tap Save"); select(3); return }
+    if (ModelRouter.brainAKey(this).isBlank() && ModelRouter.brainBKey(this).isBlank()) { toast("Paste your Gemini API key (Brain A) in Settings and tap Save"); select(3); return }
     Prefs.plain(this).edit().putBoolean("saara_enabled", true).apply()
     BubbleStandbyService.stop(this)
     val i = Intent(this, VoiceService::class.java)
