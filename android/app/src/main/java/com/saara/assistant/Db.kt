@@ -556,25 +556,25 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
       g to words.count { hay.contains(it) }
     }.filter { it.second > 0 }.sortedWith(compareByDescending<Pair<GuideRow, Int>> { it.second }.thenByDescending { it.first.updatedTs }).take(limit).map { it.first }
   }
-  fun guidePrompt(query: String = "", limit: Int = 4): String {
+  fun guidePrompt(query: String = "", limit: Int = 3): String {
     val picked = guidesFor(query, limit)
     if (picked.isEmpty()) return ""
     val sb = StringBuilder("\nLEARNED GUIDES / TAUGHT WORKFLOWS (local; follow when relevant; respect confirmations/safety/UI-failure rules):\n")
     picked.forEach { g ->
       sb.append("- Guide #").append(g.id).append(" [").append(g.sourceType).append("] ").append(g.title.take(120)).append('\n')
-      if (g.summary.isNotBlank()) sb.append("  Summary: ").append(compactFactText(g.summary, 220)).append('\n')
+      if (g.summary.isNotBlank()) sb.append("  Summary: ").append(compactFactText(g.summary, 180)).append('\n')
       val steps = parseGuideSteps(g.stepsJson)
       if (steps.isNotEmpty()) {
-        sb.append("  Steps:\n")
-        steps.take(12).forEachIndexed { i, s -> sb.append("    ").append(i + 1).append(". ").append(compactFactText(s, 180)).append('\n') }
-        if (steps.size > 12) sb.append("    ... (").append(steps.size - 12).append(" more steps; use get_learned_guide for full details)\n")
+        sb.append("  Total steps: ").append(steps.size).append(". Next: use get_learned_guide/guide_plan_next for one checkpoint at a time (do NOT load whole guide into reasoning).\n")
+        steps.take(3).forEachIndexed { i, s -> sb.append("    ").append(i + 1).append(". ").append(compactFactText(s, 140)).append('\n') }
+        if (steps.size > 3) sb.append("    ... remaining steps available via guide_plan_next/get_learned_guide.\n")
       } else if (g.extractedText.isNotBlank()) {
-        sb.append("  Extracted: ").append(compactFactText(g.extractedText, 350)).append('\n')
+        sb.append("  Extracted: ").append(compactFactText(g.extractedText, 220)).append(" (use get_learned_guide for details)\n")
       }
-      if (g.sourceUri.isNotBlank()) sb.append("  Source: ").append(g.sourceUri.take(180)).append('\n')
+      if (g.sourceUri.isNotBlank()) sb.append("  Source: ").append(g.sourceUri.take(140)).append('\n')
     }
-    sb.append("Use these guides as learned procedures. Verify current screen/state before each step and adapt if UI differs. Do not hallucinate missing steps.\n")
-    return sb.toString().take(3500)
+    sb.append("Execution rule: request one checkpoint at a time, execute, verify, then request next. Never silently loop.\n")
+    return sb.toString().take(2200)
   }
   fun parseGuideSteps(stepsJson: String): List<String> {
     val raw = stepsJson.trim()

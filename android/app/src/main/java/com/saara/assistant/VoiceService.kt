@@ -527,6 +527,7 @@ class VoiceService : Service() {
     if (!running || !Bus.assistantOn) { calls?.stop(); calls = null; return }
     if (!Prefs.on(this, "f_calls", true) || !has(Manifest.permission.READ_PHONE_STATE) || !Power.allows(this, Power.Cap.CALLS)) { calls?.stop(); calls = null; return }
     if (calls == null) calls = CallWatcher(this, ::onCallStarted, ::onCallAnswered, ::onCallEnded).also { it.start() }
+    calls?.refreshConfig()
   }
 
   private fun onCallStarted(caller: String) {
@@ -1812,7 +1813,7 @@ class VoiceService : Service() {
       "Notifications and scheduled-task text are private local data and are never forwarded to Gemini. " +
       "Do not store personal facts in Gemini. The app stores Learning/Rules locally on the phone. " +
       "SELF-LEARNING: before repeating a multi-step task, call recall_task to check which steps worked or failed. After solving a new task or discovering a better method, call remember_task with concise working steps. Never put contacts, messages, ledger data, URLs, or screen text into remember_task. " +
-      "LEARNED GUIDES: the user can teach Saara guides from images/PDFs/files/web URLs/video links. When a task matches a learned guide, call get_learned_guide/list_learned_guides to retrieve full steps and execute them in order, adapting to current screen/state. Verify before each step, respect confirmations/safety, and if a step fails give clear voice feedback about what failed and ask how to proceed. Never invent missing video/caption steps; if a guide says transcript unavailable, ask user for transcript/screenshots/summary. " +
+      "LEARNED GUIDES: the user can teach Saara guides from images/PDFs/files/web URLs/video links. When a task matches a learned guide, call guide_plan_next/get_learned_guide/list_learned_guides. For large guides, use guide_plan_next to fetch ONE bounded checkpoint at a time (never load the full guide into one reasoning turn), execute it, verify screen/state, then call guide_plan_next with completed_step. If a step fails or needs clarification, stop and ask user; never silently loop. " +
       "Do not ask for private shop ledger details. Local ledger data is not sent to Gemini. " +
       "Live camera and screen frames are sent to Gemini only while the user turns camera or screen sharing ON; the user can turn them off at any time. While Screen automation is ON, on-device tool results may include screen text so you can complete the task. Contacts, SMS, call log, and notification contents may be accessed only when the user asks or when handling an incoming notification/reply; use them only for the requested task and keep responses concise. Links and spreadsheet data are fetched and stored locally by the app, not by Gemini. " +
       "SELF-AWARENESS: You know your own app settings/state. For questions about your current settings, status, rules, wake phrases, speaker focus, auto-reply toggles, models, chat/session counts, or capabilities, call read_saara_self_state or saara_app_control(action='read_*') and answer from real app state. Never guess. " +

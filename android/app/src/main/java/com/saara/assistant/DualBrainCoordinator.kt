@@ -122,6 +122,44 @@ Rules:
     return localFallbackReview(goal, tool, args, screenSummary).copy(message = "Local verifier used after peer review: $lastMsg")
   }
 
+  private val guideProgress = java.util.concurrent.ConcurrentHashMap<Long, Int>() // guideId -> next step index (0-based)
+
+  fun resetGuideProgress(guideId: Long) { guideProgress.remove(guideId) }
+
+  fun planGuideNext(c: Context, guide: com.saara.assistant.GuideRow, userGoal: String, completedStep: Int? = null): String {
+    val steps = Db.get(c).parseGuideSteps(guide.stepsJson)
+    if (steps.isEmpty()) {
+      return "Guide #${guide.id} has no structured steps. Summary: ${guide.summary.take(400)}. Ask user for clarification or transcript/screenshots."
+    }
+    val total = steps.size
+    if (completedStep != null) {
+      val done = completedStep.coerceIn(0, total)
+      guideProgress[guide.id] = maxOf(guideProgress[guide.id] ?: 0, done)
+    }
+    val idx = (guideProgress[guide.id] ?: 0).coerceIn(0, total)
+    if (idx >= total) {
+      return "Guide #${guide.id} '${guide.title}': all ${total} steps completed. Report completion to user."
+    }
+    // Bounded checkpoint: 1 step at a time for large guides, 2 for small.
+    val chunk = if (total > 8) 1 else 2
+    val end = minOf(total, idx + chunk)
+    val sb = StringBuilder()
+    sb.append("Guide #").append(guide.id).append(" '").append(guide.title.take(80)).append("' checkpoint ")
+      .append(idx + 1).append("-").append(end).append(" of ").append(total).append(".\n")
+    sb.append("Goal: ").append(userGoal.take(180)).append('\n')
+    for (i in idx until end) sb.append((i + 1)).append(". ").append(steps[i].take(280)).append('\n')
+    sb.append("Execute only these step(s), verify screen/state after each, then call guide_plan_next with completed_step=").append(end).append(".")
+    if (end < total) sb.append(" Do not load or reason about the full remaining guide now.")
+    else sb.append(" This is the final checkpoint.")
+    // mark as in-progress (not completed)
+    guideProgress[guide.id] = idx
+    return sb.toString().take(1800)
+  }
+
+  fun markGuideStepDone(guideId: Long, completedStep: Int, total: Int) {
+    guideProgress[guideId] = completedStep.coerceIn(0, total)
+  }
+
   fun localFallbackReview(goal: String, tool: String, args: JSONObject, screenSummary: String = ""): ReviewResult {
     val g = goal.lowercase()
     val text = args.toString().lowercase()

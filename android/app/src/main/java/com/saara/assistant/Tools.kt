@@ -46,6 +46,7 @@ object Tools {
 {"name":"list_learned_guides","description":"List guides/workflows the user taught Saara (from images, PDFs, files, web/video URLs). query optional to filter.","parameters":{"type":"OBJECT","properties":{"query":{"type":"STRING"}}}},
 {"name":"get_learned_guide","description":"Get full details and steps for a learned guide by id or query. Use this before executing a task that matches a taught guide.","parameters":{"type":"OBJECT","properties":{"id":{"type":"NUMBER"},"query":{"type":"STRING"}}}},
 {"name":"save_learned_guide","description":"Save a learned guide/workflow locally when the user teaches instructions. steps should be an ordered list separated by newlines or semicolons. source_type: image|pdf|file|url|video_url|manual.","parameters":{"type":"OBJECT","properties":{"title":{"type":"STRING"},"source_type":{"type":"STRING"},"source_uri":{"type":"STRING"},"summary":{"type":"STRING"},"steps":{"type":"STRING"},"extracted_text":{"type":"STRING"}},"required":["title","summary","steps"]}},
+{"name":"guide_plan_next","description":"Get the next bounded checkpoint for a learned guide (prevents thinking loops on large guides). Use this to execute one checkpoint at a time. Pass completed_step when a checkpoint is done.","parameters":{"type":"OBJECT","properties":{"id":{"type":"NUMBER"},"query":{"type":"STRING"},"goal":{"type":"STRING"},"completed_step":{"type":"NUMBER"},"reset":{"type":"BOOLEAN"}},"required":[]}},
 {"name":"request_screen_share","description":"Ask Android for screen-capture permission and start live screen sharing when a task needs to see the current screen. The user sees a permission prompt and must tap Allow. Sharing requested this way stops automatically when the task ends.","parameters":{"type":"OBJECT","properties":{}}},
 {"name":"stop_screen_share","description":"Stop live screen sharing when the task no longer needs to see the screen.","parameters":{"type":"OBJECT","properties":{}}},
 {"name":"capture_screen_context","description":"Capture current screen once (with user permission prompt if needed) and return/summarize what is on screen: active app, forms, chats, invoices, errors, and suggested next steps.","parameters":{"type":"OBJECT","properties":{"mode":{"type":"STRING","description":"context|ocr"}}}},
@@ -143,7 +144,7 @@ object Tools {
   private fun has(c: Context, p: String) = ContextCompat.checkSelfPermission(c, p) == PackageManager.PERMISSION_GRANTED
 
   fun run(c: Context, name: String, a: JSONObject): String {
-    val readOnly = setOf("remember", "recall", "remember_task", "recall_task", "shop_report", "list_tasks", "list_learned_guides", "get_learned_guide")
+    val readOnly = setOf("remember", "recall", "remember_task", "recall_task", "shop_report", "list_tasks", "list_learned_guides", "get_learned_guide", "guide_plan_next")
     if (TaskControl.isStop(Bus.lastUser) && name !in readOnly && name != "stop_screen_share") {
       TaskControl.clear()
       return "STOPPED: the user interrupted the task. Do not continue. Acknowledge briefly and wait for a new instruction."
@@ -214,6 +215,20 @@ object Tools {
             .filter { it.isNotBlank() }
           val id = Db.get(c).guideAdd(title, sourceType, sourceUri, summary, JSONArray(steps).toString(), extracted)
           "Saved learned guide #$id: $title (${steps.size} steps)"
+        }
+        "guide_plan_next" -> {
+          val id = a.optLong("id", 0L)
+          val q = a.optString("query").trim()
+          val goal = a.optString("goal").ifBlank { Bus.lastUser }
+          val completed = if (a.has("completed_step")) a.optInt("completed_step", -1) else null
+          val reset = a.optBoolean("reset", false)
+          val g = when {
+            id > 0 -> Db.get(c).guideGet(id)
+            q.isNotBlank() -> Db.get(c).guidesFor(q, 1).firstOrNull()
+            else -> Db.get(c).guidesFor(goal, 1).firstOrNull()
+          } ?: return "No matching learned guide found. Use list_learned_guides first."
+          if (reset) DualBrainCoordinator.resetGuideProgress(g.id)
+          DualBrainCoordinator.planGuideNext(c, g, goal, completed)
         }
         "request_screen_share" -> when {
           !Prefs.on(c, "f_share", true) -> off("Camera & screen sharing")

@@ -1235,6 +1235,22 @@ ${ref.take(12000)}"""
         cw.addView(timeoutTitle, tlp); cw.addView(timeoutBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) }); cw.addView(timeoutSeek)
       },
 
+      arrayOf("incoming call voice control answer reject message reply phone call toggle", "call", "incoming", "phone", "voice") to { r ->
+        val cc = card(r)
+        cc.addView(tv("Incoming Call Voice Control", 16f, bold = true))
+        cc.addView(tv("When ON, Saara announces incoming calls and listens for answer/reject/message commands. When OFF, this voice control is disabled and normal phone behavior stays untouched.", 12f, SUB))
+        val row = LinearLayout(this); row.gravity = Gravity.CENTER_VERTICAL
+        row.addView(tv("Enable incoming-call voice control", 14f, TXT), LinearLayout.LayoutParams(0, -2, 1f))
+        val sw = Switch(this); sw.isChecked = Prefs.on(this, "f_call_voice_control", true)
+        sw.setOnCheckedChangeListener { _, v ->
+          Prefs.plain(this).edit().putBoolean("f_call_voice_control", v).apply()
+          VoiceService.instance?.refreshCalls()
+          toast(if (v) "Incoming-call voice control ON" else "Incoming-call voice control OFF")
+        }
+        row.addView(sw); cc.addView(row)
+        cc.addView(tv("OFF disables voice prompts, auto answer/reject voice triggers, and extended incoming-call mic listening windows.", 11f, SUB))
+      },
+
       arrayOf("user only voice speaker focus match enroll re-enroll clear sample test voice match now strictness threshold always on verify bypass manual tap ignore media noise", "voice", "speaker", "enroll", "match", "microphone") to { r ->
         val uv = card(r)
         uv.addView(tv("User-Only Voice / Speaker Focus", 16f, bold = true))

@@ -57,6 +57,17 @@ class CallWatcher(
   private val LISTEN_WINDOW_MS = 55_000L
   private val LISTEN_RETRY_MS = 450L
 
+  private fun voiceControlEnabled(): Boolean = Prefs.on(ctx, "f_call_voice_control", true)
+
+  fun refreshConfig() {
+    if (!voiceControlEnabled()) {
+      listeningWanted = false
+      listenUntil = 0L
+      stopListening()
+      stopTts()
+    }
+  }
+
   private val phoneReceiver = object : BroadcastReceiver() {
     override fun onReceive(c: Context?, i: Intent?) {
       val state = i?.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
@@ -147,7 +158,7 @@ class CallWatcher(
         ringing = true
         answered = false
         try { Automation.onEvent(ctx, "incoming_call", org.json.JSONObject().put("number", number)) } catch (_: Exception) {}
-        main.postDelayed({ announce() }, 650L)
+        if (voiceControlEnabled()) main.postDelayed({ announce() }, 650L)
       }
       TelephonyManager.CALL_STATE_OFFHOOK -> if (ringing && !answered) {
         answered = true
@@ -175,6 +186,7 @@ class CallWatcher(
 
   private fun announce() {
     if (!running || !ringing || answered) return
+    if (!voiceControlEnabled()) return
     val caller = callerLabel()
     onCallStarted(caller)
     val who = if (caller.isBlank()) "an unknown number" else caller
@@ -246,7 +258,7 @@ class CallWatcher(
   }
 
   private fun shouldKeepListening(): Boolean =
-    running && ringing && !answered && listeningWanted && System.currentTimeMillis() < listenUntil
+    voiceControlEnabled() && running && ringing && !answered && listeningWanted && System.currentTimeMillis() < listenUntil
 
   private fun scheduleListenRetry(delayMs: Long = LISTEN_RETRY_MS) {
     if (!shouldKeepListening()) return
