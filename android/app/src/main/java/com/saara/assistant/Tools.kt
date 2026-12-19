@@ -281,20 +281,36 @@ object Tools {
         else -> "unknown tool"
       }
     } catch (e: Exception) { "error: ${e.message}" }
-    val ok = !result.startsWith("error") && !result.startsWith("unknown") && !result.startsWith("timeout") && !result.contains("permission missing", true)
-    if (name !in readOnly && Prefs.on(c, "learn_tasks", true)) {
-      try { TaskLearning.note(c, Bus.lastUser, name, a, result) } catch (_: Exception) {}
-    if (!ok && name !in readOnly) {
-      val low = result.lowercase()
-      if (low.contains("voice_feedback_required") || low.contains("action_blocked") || low.contains("not found") || low.contains("failed") || low.contains("error")) {
-        try { DualBrainCoordinator.emitCallback("tool_failure", ModelRouter.lastBrainUsed(c), Bus.lastUser, "$name failed: ${result.take(180)}") } catch (_: Exception) {}
+    var ok = !result.startsWith("error") && !result.startsWith("unknown") && !result.startsWith("timeout") && !result.contains("permission missing", true)
+    var finalResult = result
+
+    // Mandatory post-action verification/repair loop (bounded)
+    if (name !in readOnly) {
+      try {
+        val vr = DualBrainCoordinator.verifyAndRepair(c, goal, name, a, result, ok, maxRounds = 2)
+        finalResult = vr.finalResult
+        ok = vr.ok
+        if (vr.needsUser) {
+          DualBrainCoordinator.emitCallback("needs_user_confirmation", vr.reviewer, goal, vr.message)
+        }
+      } catch (_: Exception) {
+        // Deterministic local fallback already inside coordinator; keep original result.
       }
     }
+
+    if (name !in readOnly && Prefs.on(c, "learn_tasks", true)) {
+      try { TaskLearning.note(c, Bus.lastUser, name, a, finalResult) } catch (_: Exception) {}
+    }
+    if (!ok && name !in readOnly) {
+      val low = finalResult.lowercase()
+      if (low.contains("voice_feedback_required") || low.contains("action_blocked") || low.contains("not found") || low.contains("failed") || low.contains("error") || low.contains("verify")) {
+        try { DualBrainCoordinator.emitCallback("tool_failure", ModelRouter.lastBrainUsed(c), Bus.lastUser, "$name failed: ${finalResult.take(180)}") } catch (_: Exception) {}
+      }
     }
     if (Prefs.on(c, "f_post_verify", true) && name in setOf("ui_action","device_control","send_direct_message","reply_notification","request_screen_share","stop_screen_share")) {
-      try { PostTaskVerifier.verify(c, Bus.lastUser, name, a.toString(), result, ok) } catch (_: Exception) {}
+      try { PostTaskVerifier.verify(c, Bus.lastUser, name, a.toString(), finalResult, ok) } catch (_: Exception) {}
     }
-    return result
+    return finalResult
   }
 
   /** Tool output that may be returned to Gemini. Sensitive local DB contents are limited/redacted. */
