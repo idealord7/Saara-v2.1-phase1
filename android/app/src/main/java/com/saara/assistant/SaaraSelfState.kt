@@ -31,7 +31,8 @@ object SaaraSelfState {
     if (sec in setOf("all", "permissions", "permission")) out.put("permissions", permissions(c))
     if (sec in setOf("all", "rules", "reply_rules", "replying", "automation", "pre_action", "preaction")) out.put("rules", rules(c))
     if (sec in setOf("all", "history", "chat", "session", "continuity")) out.put("history", history(c))
-    if (sec in setOf("all", "model", "models", "fallback")) out.put("models", models(c))
+    if (sec in setOf("all", "model", "models", "fallback", "dualbrain", "dual_brain", "brain")) out.put("models", models(c))
+    if (sec in setOf("all", "all", "dualbrain", "dual_brain", "brain", "routing")) out.put("dualBrain", DualBrainCoordinator.runtimeStatus(c))
     if (sec in setOf("all", "capabilities", "capability")) out.put("capabilities", capabilities(c))
     return out.toString()
   }
@@ -57,6 +58,8 @@ object SaaraSelfState {
       append("- Rules: reply=${ru.optInt("replyRuleCount")} enabled=${ru.optInt("replyRuleEnabled")} automation=${ru.optInt("automationRuleCount")} enabled=${ru.optInt("automationRuleEnabled")} preAction=${ru.optInt("preActionRuleCount")} enabled=${ru.optInt("preActionRuleEnabled")}\n")
       append("- History: chatMsgs=${hi.optInt("chatMessages")} recentSession=${hi.optString("recentSessionStatus")} goal=${hi.optString("activeGoal").take(60)}\n")
       append("- Models: primary=${mo.optString("primary")} live=${mo.optString("liveLastUsed")} autoFallback=${mo.optBoolean("autoFallback")} smart=${mo.optBoolean("smartSelection")}\n")
+      val dbs = DualBrainCoordinator.runtimeStatus(c)
+      append("- DualBrain: configured=${dbs.optBoolean("dualBrainConfigured")} A=${if (dbs.optBoolean("brainAKeySet")) "set" else "missing"} B=${if (dbs.optBoolean("brainBKeySet")) "set" else "not set"} lastBrain=${dbs.optString("lastBrainUsed")} fallbacks=${dbs.optInt("fallbackCount")} review=${dbs.optString("lastReviewVerdict").take(60)} verify=${dbs.optString("lastVerifyVerdict").take(60)}\n")
       append("Use saara_app_control for read/modify/create/delete/trigger actions; answer settings questions from this real state.")
     }.take(3500)
   }

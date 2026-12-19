@@ -24,13 +24,46 @@ object DualBrainCoordinator {
   data class CallbackEvent(val kind: String, val brain: String, val goal: String, val detail: String, val ts: Long = System.currentTimeMillis())
 
   @Volatile private var lastCallback: CallbackEvent? = null
+  @Volatile private var lastReviewVerdict: String = "none"
+  @Volatile private var lastVerifyVerdict: String = "none"
+  @Volatile private var fallbackCount: Int = 0
+  @Volatile private var lastCallbackKey: String = ""
+  @Volatile private var lastCallbackTs: Long = 0L
 
   fun lastCallback(): CallbackEvent? = lastCallback
 
   fun emitCallback(kind: String, brain: String, goal: String, detail: String) {
     val ev = CallbackEvent(kind, brain, goal, detail)
     lastCallback = ev
-    try { Bus.add("system", "Brain $brain callback [$kind]: ${detail.take(220)}", true) } catch (_: Exception) {}
+    val msg = "[$kind] brain=$brain ${detail.take(220)}"
+    Bus.diag("DUAL-BRAIN", msg)
+    val key = "$kind|$brain|${detail.take(80)}"
+    val now = System.currentTimeMillis()
+    // Avoid spamming repeated identical failure stops in chat.
+    if (key == lastCallbackKey && (now - lastCallbackTs) < 8000L) return
+    lastCallbackKey = key; lastCallbackTs = now
+    try { Bus.add("system", "Dual-Brain $kind: ${detail.take(180)}", true) } catch (_: Exception) {}
+  }
+
+  fun noteReview(verdict: String) { lastReviewVerdict = verdict.take(180) }
+  fun noteVerify(verdict: String) { lastVerifyVerdict = verdict.take(180) }
+  fun noteFallback() { fallbackCount += 1 }
+
+  fun runtimeStatus(c: Context): JSONObject = JSONObject().apply {
+    put("brainAKeySet", ModelRouter.brainAKey(c).isNotBlank())
+    put("brainBKeySet", ModelRouter.brainBKey(c).isNotBlank())
+    put("dualBrainConfigured", ModelRouter.hasDualBrain(c))
+    put("lastBrainUsed", ModelRouter.lastBrainUsed(c))
+    put("brainAStatus", ModelRouter.brainStatus(c, "A"))
+    put("brainBStatus", ModelRouter.brainStatus(c, "B"))
+    put("lastReviewVerdict", lastReviewVerdict)
+    put("lastVerifyVerdict", lastVerifyVerdict)
+    put("fallbackCount", fallbackCount)
+    put("lastCallbackKind", lastCallback?.kind ?: "")
+    put("lastCallbackDetail", lastCallback?.detail?.take(160) ?: "")
+    put("lastCallbackTs", lastCallback?.ts ?: 0L)
+    put("powerMode", Power.mode(c).key)
+    put("peerReviewAllowedByPower", powerAllowsPeerReview(c))
   }
 
   fun powerAllowsPeerReview(c: Context): Boolean {
@@ -91,8 +124,8 @@ object DualBrainCoordinator {
     talkerBrain: String = "A"
   ): ReviewResult {
     val workerBrain = if (talkerBrain == "A") "B" else "A"
-    if (!powerAllowsPeerReview(c)) return ReviewResult(true, "Peer review skipped by power mode", reviewer = "local")
-    if (!ModelRouter.hasDualBrain(c)) return localFallbackReview(goal, tool, args, screenSummary)
+    if (!powerAllowsPeerReview(c)) { noteReview("skipped_power_mode"); return ReviewResult(true, "Peer review skipped by power mode", reviewer = "local") }
+    if (!ModelRouter.hasDualBrain(c)) { val local = localFallbackReview(goal, tool, args, screenSummary); noteReview("local_no_dual approved=${local.approved} needsUser=${local.needsUser}"); return local }
 
     val proposal = JSONObject().apply {
       put("goal", goal.take(500)); put("tool", tool); put("args", args); put("screen", screenSummary.take(1500))
@@ -119,20 +152,22 @@ Rules:
         val msg = obj.optString("message").ifBlank { if (approved) "Approved by peer review." else "Peer review flagged this action." }
         val revised = obj.optJSONObject("revised_args")
         val result = ReviewResult(approved = approved && !needsUser, message = msg.take(300), revisedArgs = revised, needsUser = needsUser, reviewer = workerBrain)
-        if (result.approved || result.needsUser || round >= 2) return result
+        if (result.approved || result.needsUser || round >= 2) { noteReview("brain=$workerBrain approved=${result.approved} needsUser=${result.needsUser} round=$round msg=${result.message.take(80)}"); return result }
         lastMsg = msg
       } catch (e: Exception) {
         lastMsg = e.message?.take(160) ?: "peer review failed"
         val msg = lastMsg.lowercase()
         if (msg.contains("quota") || msg.contains("429") || msg.contains("timeout") || msg.contains("api key") || msg.contains("401") || msg.contains("403") || msg.contains("unavailable")) {
-          emitCallback("peer_review_fallback", workerBrain, goal, "Peer review unavailable ($lastMsg). Using local verifier.")
+          noteFallback(); emitCallback("peer_review_fallback", workerBrain, goal, "Peer review unavailable ($lastMsg). Using local verifier.")
           return localFallbackReview(goal, tool, args, screenSummary)
         }
-        emitCallback("peer_review_error", workerBrain, goal, "Peer review error ($lastMsg). Using local verifier.")
+        noteFallback(); emitCallback("peer_review_error", workerBrain, goal, "Peer review error ($lastMsg). Using local verifier.")
         return localFallbackReview(goal, tool, args, screenSummary)
       }
     }
-    return localFallbackReview(goal, tool, args, screenSummary).copy(message = "Local verifier used after peer review: $lastMsg")
+    val local = localFallbackReview(goal, tool, args, screenSummary).copy(message = "Local verifier used after peer review: $lastMsg")
+    noteReview("local approved=${local.approved} needsUser=${local.needsUser} msg=${local.message.take(80)}")
+    return local
   }
 
   fun verifyAndRepair(
@@ -188,7 +223,7 @@ Rules: halt blind retry, identify mismatch, propose one concrete corrected next 
       } catch (e: Exception) {
         val msg = (e.message ?: "peer verify failed").lowercase()
         if (msg.contains("quota") || msg.contains("429") || msg.contains("timeout") || msg.contains("api key") || msg.contains("401") || msg.contains("403") || msg.contains("unavailable")) {
-          emitCallback("verify_fallback", workerBrain, goal, "Peer verifier unavailable (${e.message?.take(120)}). Using local fallback.")
+          noteFallback(); emitCallback("verify_fallback", workerBrain, goal, "Peer verifier unavailable (${e.message?.take(120)}). Using local fallback.")
           val finalMsg = if (highImpact) "Verification unavailable; local fallback requires confirmation. $localPlan" else "Verification unavailable; local fallback. $localPlan"
           return VerifyResult(ok = false, finalResult = result + "\n[VERIFY] " + finalMsg, message = finalMsg, needsUser = highImpact, reviewer = "local", rounds = round)
         }
@@ -197,6 +232,7 @@ Rules: halt blind retry, identify mismatch, propose one concrete corrected next 
       }
     }
     val finalMsg = "Verification failed after $roundsCap rounds. $lastPlan"
+    noteVerify("failed rounds=$roundsCap needsUser=$highImpact")
     return VerifyResult(ok = false, finalResult = result + "\n[VERIFY] " + finalMsg, message = finalMsg, needsUser = highImpact, reviewer = "local", rounds = roundsCap)
   }
 
@@ -213,14 +249,14 @@ Return ONLY JSON: {"verified":true|false,"needs_user":true|false,"fix_plan":"...
       val raw = res.text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
       val obj = JSONObject(raw)
       val verified = obj.optBoolean("verified", true)
-      if (verified) return VerifyResult(ok = true, finalResult = result + "\n[VERIFY] Peer verified.", message = "Peer verified.", reviewer = workerBrain, rounds = 1)
+      if (verified) { noteVerify("peer_verified brain=$workerBrain"); return VerifyResult(ok = true, finalResult = result + "\n[VERIFY] Peer verified.", message = "Peer verified.", reviewer = workerBrain, rounds = 1) }
       val fixPlan = obj.optString("fix_plan").ifBlank { "Recheck the screen/state and confirm the intended target/value before retrying." }
       val userMsg = obj.optString("user_message").ifBlank { fixPlan }
       val needsUser = obj.optBoolean("needs_user", true)
-      return VerifyResult(ok = false, finalResult = result + "\n[VERIFY] Peer mismatch: " + fixPlan, message = userMsg.take(300), needsUser = needsUser, reviewer = workerBrain, rounds = 1)
+      noteVerify("peer_mismatch brain=$workerBrain needsUser=$needsUser"); return VerifyResult(ok = false, finalResult = result + "\n[VERIFY] Peer mismatch: " + fixPlan, message = userMsg.take(300), needsUser = needsUser, reviewer = workerBrain, rounds = 1)
     } catch (e: Exception) {
       val msg = (e.message ?: "").lowercase()
-      emitCallback("verify_fallback", workerBrain, goal, "Peer post-verify unavailable (${e.message?.take(120)}).")
+      noteFallback(); emitCallback("verify_fallback", workerBrain, goal, "Peer post-verify unavailable (${e.message?.take(120)}).")
       // Do not silently approve high-impact on verifier error: require confirmation.
       if (msg.contains("quota") || msg.contains("429") || msg.contains("timeout") || msg.contains("api key") || msg.contains("401") || msg.contains("403") || msg.contains("unavailable")) {
         return VerifyResult(ok = false, finalResult = result + "\n[VERIFY] Peer verifier unavailable; confirm this high-impact result before continuing.", message = "Peer verifier unavailable; please confirm the result before continuing.", needsUser = true, reviewer = "local", rounds = 1)

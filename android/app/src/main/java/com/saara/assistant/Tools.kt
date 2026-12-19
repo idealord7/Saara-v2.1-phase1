@@ -156,6 +156,7 @@ object Tools {
     if (name !in readOnly) {
       try {
         if (DualBrainCoordinator.shouldPeerReview(c, name, a, goal)) {
+          Bus.diag("DUAL-BRAIN", "peerReview tool=$name goal=${goal.take(80)}")
           val screen = "" // screen snapshot text not directly available here; reviewer uses goal/args
           val review = DualBrainCoordinator.peerReviewBeforeAction(c, goal, name, a, screen.take(1200))
           if (review.needsUser || !review.approved) {
@@ -287,6 +288,7 @@ object Tools {
     // Mandatory post-action verification/repair loop (bounded)
     if (name !in readOnly) {
       try {
+        Bus.diag("DUAL-BRAIN", "verifyAndRepair tool=$name ok=$ok goal=${goal.take(80)}")
         val vr = DualBrainCoordinator.verifyAndRepair(c, goal, name, a, result, ok, maxRounds = 2)
         finalResult = vr.finalResult
         ok = vr.ok
