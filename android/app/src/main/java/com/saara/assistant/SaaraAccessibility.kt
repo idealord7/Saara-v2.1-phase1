@@ -33,6 +33,34 @@ class SaaraAccessibility : AccessibilityService() {
     return try { dispatch(m) } catch (e: Exception) { "error: ${e.message}" }
   }
 
+  /** Fail-closed pause reason for sensitive/secure screens. Never reads or returns secrets. */
+  fun sensitiveScreenBlockReason(): String? {
+    return try {
+      val root = rootInActiveWindow
+      val pkg = root?.packageName?.toString().orEmpty().lowercase(Locale.ROOT)
+      if (root == null) {
+        // A null/hidden root can indicate FLAG_SECURE or a restricted window.
+        return "Secure/restricted screen detected (screen content unavailable). Automation paused for manual control."
+      }
+      val fields = collectEditableFields()
+      val hasPassword = fields.any { f ->
+        try { f.node.isPassword } catch (_: Exception) { false } ||
+          listOf(f.label, f.hint, f.desc, f.shortId).joinToString(" ").lowercase(Locale.ROOT).let { t ->
+            listOf("password", "passcode", "pin", "upi pin", "otp", "cvv").any { t.contains(it) }
+          }
+      }
+      val sensitivePkg = listOf("upi", "bank", "phonepe", "paytm", "gpay", "google.pay", "bhim", "paypal", "stripe", "razorpay").any { pkg.contains(it) }
+      val screenText = dump(1200).lowercase(Locale.ROOT)
+      val secureCue = listOf("enter upi pin", "upi pin", "enter pin", "otp", "one time password", "password", "cvv", "biometric").any { screenText.contains(it) }
+      when {
+        hasPassword && sensitivePkg -> "Sensitive payment/secure field detected. PIN/password/OTP/biometric entry must be done manually."
+        hasPassword && secureCue -> "Secure credential field detected. Automation paused for manual control."
+        sensitivePkg && secureCue -> "Sensitive payment screen detected. Explicit manual control required for secure steps."
+        else -> null
+      }
+    } catch (_: Exception) { null }
+  }
+
   private fun dispatch(m: JSONObject): String {
     val w = sw().toFloat(); val h = sh().toFloat()
     when (val op = m.optString("op")) {

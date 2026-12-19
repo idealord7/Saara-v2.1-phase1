@@ -75,6 +75,10 @@ class VoiceService : Service() {
   @Volatile private var running = false
   @Volatile private var ready = false
   @Volatile private var speakingUntil = 0L
+  @Volatile private var selfEchoUntil = 0L
+  private var aec: AcousticEchoCanceler? = null
+  private var ns: NoiseSuppressor? = null
+  private var agc: AutomaticGainControl? = null
   @Volatile private var lastHeardNorm = ""
   @Volatile private var lastHeardAt = 0L
   @Volatile private var lastReplyNorm = ""
@@ -1344,6 +1348,9 @@ class VoiceService : Service() {
         return
       }
       audioRecord = rec
+      try { if (AcousticEchoCanceler.isAvailable()) { aec = AcousticEchoCanceler.create(rec.audioSessionId)?.also { it.enabled = true } } } catch (_: Exception) {}
+      try { if (NoiseSuppressor.isAvailable()) { ns = NoiseSuppressor.create(rec.audioSessionId)?.also { it.enabled = true } } } catch (_: Exception) {}
+      try { if (AutomaticGainControl.isAvailable()) { agc = AutomaticGainControl.create(rec.audioSessionId)?.also { it.enabled = true } } } catch (_: Exception) {}
       rec.startRecording()
       captureRunning = true
       fg()
@@ -1360,7 +1367,9 @@ class VoiceService : Service() {
           if (n > 0) {
             if (!micEnabled || callActive || enrolling) continue
             val geminiReady = ready && ws != null
-            val speaking = System.currentTimeMillis() < speakingUntil + 120L
+            val nowMs = System.currentTimeMillis()
+            val speaking = nowMs < speakingUntil + 120L
+            val echoWindow = speaking || nowMs < selfEchoUntil
             var si = 0; var bi = 0
             val scount = n / 2
             while (bi + 1 < n && si < scount) {
@@ -1377,14 +1386,14 @@ class VoiceService : Service() {
               val eng = wakeEngine
               if (eng != null && eng.running && !localWakeUnavailable) {
                 // IDLE: on-device wake only. No Gemini stream.
-                if (!speaking) {
+                if (!echoWindow) {
                   try { eng.feed(shorts, si) } catch (_: Exception) {}
                 }
                 continue
               }
               // Fallback: stream for inputTranscription wake detection only; handle() suppresses Gemini responses/actions in idle.
               if (!geminiReady) continue
-              if (speaking) continue
+              if (echoWindow) continue
               if (onlyUser && shouldRejectNonUserVoice("wake_audio", manualBypass = isManualVoiceBypassActive())) continue
               val socket = ws ?: continue
               val chunk = ByteArray(n)
@@ -1399,19 +1408,28 @@ class VoiceService : Service() {
             }
             if (!geminiReady) continue
             val bargeInEnabled = Prefs.on(this@VoiceService, "f_barge_in", true)
-            // While speaking, only stream when barge-in is enabled so user can interrupt; echo guards handle self-voice.
-            if (speaking && !bargeInEnabled) continue
+            // While Saara is speaking/self-echo window is active, only stream when barge-in is enabled.
+            // AEC/NS/AGC reduce echo; cooldown + speaker checks prevent self-trigger loops.
+            if (echoWindow && !bargeInEnabled) continue
             if (onlyUser && UserVoiceProfile.verifyAllInputsEnabled(this@VoiceService)) {
-              if (speaking) {
-                // During TTS, echo corrupts live speaker scoring. Allow barge-in for reliable interruption,
-                // but reject if no enrolled profile or explicit media-noise/manual-bypass rules apply.
-                if (!UserVoiceProfile.exists(this@VoiceService)) { shouldRejectNonUserVoice("barge_in_audio", manualBypass = isManualVoiceBypassActive()); continue }
+              if (echoWindow) {
+                // During self-audio echo window, reject unless barge-in is explicitly safe.
+                if (!bargeInEnabled) { continue }
+                if (!UserVoiceProfile.exists(this@VoiceService)) { speakerGuard.lastDecision = "echo_window_no_profile"; continue }
                 if (UserVoiceProfile.rejectMediaNoise(this@VoiceService) && SpeakerGuard.isMediaPlaying(this@VoiceService)) {
                   speakerGuard.lastDecision = "media_playing"; continue
+                }
+                // Require a recent strong owner-voice match before sending barge-in audio.
+                if (!speakerGuard.hasRecentMatch(3000L) || speakerGuard.lastMatchPercent < UserVoiceProfile.threshold(this@VoiceService)) {
+                  speakerGuard.lastDecision = "echo_window_not_owner"
+                  continue
                 }
               } else if (shouldRejectNonUserVoice(if (isSaraActive) "live_audio" else "wake_audio", manualBypass = isManualVoiceBypassActive())) {
                 continue
               }
+            } else if (echoWindow) {
+              // No enrolled owner-voice profile: keep listening enabled but do not stream self-echo window to avoid loops.
+              continue
             }
             val socket = ws ?: continue
             val chunk = ByteArray(n)
@@ -1440,6 +1458,9 @@ class VoiceService : Service() {
     captureRunning = false
     stopIdleWakeEngine()
     try { speakerGuard.stop() } catch (_: Exception) {}
+    try { aec?.release() } catch (_: Exception) {}; aec = null
+    try { ns?.release() } catch (_: Exception) {}; ns = null
+    try { agc?.release() } catch (_: Exception) {}; agc = null
     try { audioRecord?.stop() } catch (_: Exception) {}
     try { audioRecord?.release() } catch (_: Exception) {}
     audioRecord = null
@@ -1851,7 +1872,7 @@ class VoiceService : Service() {
       .put("model", "models/$model")
       .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
         .put("speechConfig", JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", voice)))))
-      .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", ins + rules + factMemory + guideMemory + sessionMemory + (if (selfState.isBlank()) "" else "\n\n" + selfState)))))
+      .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", ins + rules + factMemory + guideMemory + sessionMemory + skillMemory + (if (selfState.isBlank()) "" else "\n\n" + selfState)))))
       .put("tools", Tools.declarations())
       .put("inputAudioTranscription", JSONObject())
       .put("outputAudioTranscription", JSONObject())
@@ -1897,7 +1918,7 @@ class VoiceService : Service() {
         val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
         if (parts != null) for (i in 0 until parts.length()) {
           val inl = parts.getJSONObject(i).optJSONObject("inlineData")
-          if (inl != null) { speakingUntil = maxOf(speakingUntil, System.currentTimeMillis() + 120L); play(Base64.decode(inl.getString("data"), Base64.DEFAULT)) }
+          if (inl != null) { val nowMs = System.currentTimeMillis(); speakingUntil = maxOf(speakingUntil, nowMs + 120L); selfEchoUntil = maxOf(selfEchoUntil, nowMs + 700L); play(Base64.decode(inl.getString("data"), Base64.DEFAULT)) }
         }
         sc.optJSONObject("outputTranscription")?.let {
           val txt = it.optString("text")
@@ -1918,7 +1939,7 @@ class VoiceService : Service() {
         }
         if (sc.optBoolean("interrupted")) { stopSpeaking(); Bus.diag("voice", "Interrupted."); resetSessionTimerIfActive() }
         if (sc.optBoolean("turnComplete")) {
-          speakingUntil = minOf(speakingUntil, System.currentTimeMillis() + 180L)
+          speakingUntil = minOf(speakingUntil, System.currentTimeMillis() + 180L); selfEchoUntil = maxOf(selfEchoUntil, System.currentTimeMillis() + 350L)
           Bus.endTurn(); armScreenAuto(6000L)
           resetSessionTimerIfActive()
           noteSession(status = if (isSaraActive) "active_idle" else "idle", lastStep = "assistant turn complete", pending = lastTaskNote.ifBlank { "await next user input" })
@@ -2058,7 +2079,9 @@ class VoiceService : Service() {
     if (track == null) return
     // pcm 16-bit mono @ 24kHz => 2 bytes/sample, 48 bytes/ms
     val dur = pcm.size / 48
-    speakingUntil = maxOf(speakingUntil, System.currentTimeMillis()) + dur + 120L
+    val end = maxOf(speakingUntil, System.currentTimeMillis()) + dur + 120L
+    speakingUntil = end
+    selfEchoUntil = maxOf(selfEchoUntil, end + 450L) // AEC + cooldown guard
     audioQ.offer(pcm)
   }
 
@@ -2066,6 +2089,7 @@ class VoiceService : Service() {
     audioQ.clear()
     try { track?.pause(); track?.flush(); track?.play() } catch (_: Exception) {}
     speakingUntil = System.currentTimeMillis() + 300L
+    selfEchoUntil = maxOf(selfEchoUntil, System.currentTimeMillis() + 500L)
   }
 
   override fun onDestroy() {

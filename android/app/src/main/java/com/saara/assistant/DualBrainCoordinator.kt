@@ -94,8 +94,14 @@ object DualBrainCoordinator {
   }
 
   fun isSecretEntryAction(a: JSONObject): Boolean {
-    val text = listOf(a.optString("text"), a.optString("label"), a.optString("field_label"), a.optString("query"), a.optString("field_id"), a.optString("op")).joinToString(" ").lowercase()
+    val text = listOf(a.optString("text"), a.optString("label"), a.optString("field_label"), a.optString("query"), a.optString("field_id"), a.optString("field"), a.optString("op")).joinToString(" ").lowercase()
     return SECRET_FIELD_HINTS.any { text.contains(it) }
+  }
+
+  fun isSensitiveFieldTarget(a: JSONObject): Boolean {
+    val op = a.optString("op").lowercase()
+    if (op !in setOf("type", "clear_text", "paste", "select_all")) return false
+    return isSecretEntryAction(a)
   }
 
   fun isHighImpact(name: String, a: JSONObject, goal: String): Boolean {

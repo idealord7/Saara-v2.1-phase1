@@ -1546,7 +1546,7 @@ ${ref.take(12000)}"""
     // ---- SCREEN & OVERLAY ----
     addCategory("Screen & Overlay", "Screen & Overlay", "Screen automation, sharing, overlay, clipboard, and OCR actions.", listOf(
       arrayOf("payment sensitive app assistance upi bank otp pin permission confirmation privacy", "payment", "sensitive", "upi", "permission") to { r ->
-        feature(r, "Allow Payment & Sensitive App Assistance", "Default OFF. When ON, Saara can assist in payment/sensitive apps only after explicit per-action confirmation. PIN/OTP/password/biometric entry is never automated.", "f_sensitive_payment_assist", false, { true }, "", {}) { c ->
+        feature(r, "Allow Payment & Sensitive App Assistance", "Default OFF. When ON, Saara can assist in payment/sensitive apps only after explicit per-action confirmation. PIN/OTP/password/biometric entry is never automated.", "f_allow_payment_sensitive", false, { true }, "", {}) { c ->
           c.addView(tv("Safety: requires opt-in + explicit Approve/Cancel for each sensitive action. No silent auto-approve on timeout/quota/fallback. Secure/FLAG_SECURE screens pause for manual control.", 11f, SUB))
         }
       },

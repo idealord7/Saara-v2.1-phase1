@@ -153,20 +153,37 @@ object Tools {
     if (confirmation != null && !TaskControl.isApproved()) return TaskControl.request(confirmation, TaskControl.actionKey(name, a))
 
     val sensitive = DualBrainCoordinator.isSensitivePaymentAction(name, a, Bus.lastUser)
-    val secretEntry = DualBrainCoordinator.isSecretEntryAction(a)
+    val secretEntry = DualBrainCoordinator.isSecretEntryAction(a) || (name == "ui_action" && DualBrainCoordinator.isSensitiveFieldTarget(a))
     if (secretEntry) {
       DualBrainCoordinator.emitCallback("sensitive_blocked", "local", Bus.lastUser, "Blocked secret/credential entry automation ($name).")
-      return "ACTION_BLOCKED_SENSITIVE: Saara cannot automate or capture PINs, passwords, OTPs, or biometric prompts. Please enter it manually; I can continue after you confirm."
+      return "ACTION_BLOCKED_SENSITIVE: Saara cannot automate or capture PINs, passwords, OTPs, CVV, or biometric prompts. Please enter it manually; I can continue after you confirm."
+    }
+    if (name == "ui_action" && sensitive) {
+      val screenBlock = try { SaaraAccessibility.instance?.sensitiveScreenBlockReason() } catch (_: Exception) { null }
+      if (!screenBlock.isNullOrBlank()) {
+        DualBrainCoordinator.emitCallback("sensitive_screen_blocked", "local", Bus.lastUser, screenBlock)
+        return "ACTION_BLOCKED_SENSITIVE: $screenBlock Please do it manually; I can continue after you confirm."
+      }
     }
     if (sensitive) {
-      val optIn = Prefs.on(c, "f_sensitive_payment_assist", false)
+      val optIn = Prefs.on(c, "f_allow_payment_sensitive", Prefs.on(c, "f_sensitive_payment_assist", false))
       if (!optIn) {
         DualBrainCoordinator.emitCallback("sensitive_opt_in_required", "local", Bus.lastUser, "Sensitive/payment assistance is OFF.")
         return "ACTION_BLOCKED_SENSITIVE: Payment/sensitive app assistance is OFF. Enable 'Allow Payment & Sensitive App Assistance' in Settings to continue."
       }
       val actionKey = "sensitive:" + TaskControl.actionKey(name, a)
       if (!TaskControl.isApprovedAction(actionKey)) {
-        val summary = "Allow sensitive action '$name' for: ${Bus.lastUser.take(120)} (target=${a.optString("target").ifBlank { a.optString("text").ifBlank { a.optString("label") } }.take(60)})"
+        val target = a.optString("target").ifBlank { a.optString("text").ifBlank { a.optString("label").ifBlank { a.optString("field_label") } } }.take(60)
+        val amount = Regex("""(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]+)?)|\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:rs\.?|inr|rupees|₹)\b""", RegexOption.IGNORE_CASE)
+          .find((Bus.lastUser + " " + a.toString()))?.value?.trim().orEmpty()
+        val appPkg = try { SaaraAccessibility.instance?.rootInActiveWindow?.packageName?.toString().orEmpty() } catch (_: Exception) { "" }
+        val summary = buildString {
+          append("Sensitive action needs explicit approval: action=$name")
+          if (appPkg.isNotBlank()) append(", app=$appPkg")
+          if (target.isNotBlank()) append(", target=$target")
+          if (amount.isNotBlank()) append(", amount=$amount")
+          append(". Request='${Bus.lastUser.take(100)}'. Reply Approve to continue this action only, or Cancel.")
+        }
         DualBrainCoordinator.emitCallback("sensitive_confirm", "local", Bus.lastUser, summary)
         return TaskControl.request(summary, actionKey)
       }
@@ -296,6 +313,30 @@ object Tools {
         "reply_notification" -> if (!Prefs.on(c, "f_notif", false)) off("Notification auto-reply") else SaaraNotifications.reply(a.optString("key"), a.optString("sender"), a.optString("text").trim().ifBlank { return "error: reply text is empty" })
         "send_direct_message" -> sendDirect(c, a)
         "fetch_url" -> fetchUrlText(a.optString("url"))
+        "skill_registry" -> {
+          when (a.optString("action").trim().lowercase(Locale.ROOT)) {
+            "install_repo", "add_repo", "install" -> SkillRegistry.installRepo(c, a.optString("repo_url").ifBlank { a.optString("url") })
+            "list_repos" -> SkillRegistry.listRepos(c).let { if (it.isEmpty()) "No skill repos installed." else it.joinToString("\n") }
+            "list_skills", "list" -> {
+              val q = a.optString("query")
+              val items = SkillRegistry.listSkills(c, q)
+              if (items.isEmpty()) "No skills found" + if (q.isNotBlank()) " for '$q'." else "."
+              else items.joinToString("\n") { s -> "- ${s.id} | ${s.name} | ${s.repo} | ${s.kind} | ${s.summary}" }
+            }
+            "remove_repo", "remove" -> SkillRegistry.removeRepo(c, a.optString("repo_url").ifBlank { a.optString("url").ifBlank { a.optString("id") } })
+            "hydrate_skill", "hydrate", "get" -> {
+              val id = a.optString("id").trim()
+              val q = a.optString("query").trim()
+              val meta = SkillRegistry.listSkills(c, q).firstOrNull { id.isBlank() || it.id == id } ?: SkillRegistry.listSkills(c, q).firstOrNull()
+              if (meta == null) "No matching skill found. Use skill_registry action=list_skills."
+              else {
+                val body = SkillRegistry.hydrate(c, meta) ?: "Could not hydrate skill (network/size limit)."
+                "SKILL ${meta.name} (${meta.repo})\n$body"
+              }
+            }
+            else -> "error: unknown skill_registry action '${a.optString("action")}'"
+          }
+        }
         "web_assist" -> webAssist(c, a)
         "read_saara_self_state" -> SaaraSelfState.snapshot(c, a.optString("section", "all"))
         "camera_vision" -> cameraVision(c, a)
