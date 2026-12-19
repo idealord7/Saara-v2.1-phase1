@@ -49,6 +49,26 @@ object DualBrainCoordinator {
   fun noteVerify(verdict: String) { lastVerifyVerdict = verdict.take(180) }
   fun noteFallback() { fallbackCount += 1 }
 
+  private const val MAX_CONTINUATIONS_PER_TURN = 4
+  @Volatile private var continuationCount: Int = 0
+  @Volatile private var continuationGoal: String = ""
+
+  fun resetContinuations(goal: String = "") { continuationCount = 0; continuationGoal = goal.take(300) }
+  fun continuationCount(): Int = continuationCount
+  fun canContinue(goal: String): Boolean {
+    val g = goal.take(300)
+    if (continuationGoal != g) { continuationGoal = g; continuationCount = 0 }
+    return continuationCount < MAX_CONTINUATIONS_PER_TURN
+  }
+  fun noteContinuation() { continuationCount += 1 }
+
+  fun evaluateCompletion(goal: String, toolName: String, result: String, hadError: Boolean, userBlocked: Boolean): TaskCompletion.Eval {
+    val eval = TaskCompletion.evaluate(goal, toolName, result, hadError, userBlocked)
+    Bus.diag("DUAL-BRAIN", "completion mode=${eval.mode} status=${eval.status} reason=${eval.reason.take(120)}")
+    noteVerify("${eval.mode}/${eval.status}")
+    return eval
+  }
+
   fun runtimeStatus(c: Context): JSONObject = JSONObject().apply {
     put("brainAKeySet", ModelRouter.brainAKey(c).isNotBlank())
     put("brainBKeySet", ModelRouter.brainBKey(c).isNotBlank())

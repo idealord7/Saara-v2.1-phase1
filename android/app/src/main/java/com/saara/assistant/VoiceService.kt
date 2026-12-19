@@ -1223,6 +1223,7 @@ class VoiceService : Service() {
     }
     resetToolFailureGuard()
     lastTaskNote = cleaned.take(220)
+    DualBrainCoordinator.resetContinuations(lastTaskNote)
     noteSession(status = "active_goal", activeGoal = cleaned.take(300), lastStep = "received user request", pending = "understand and execute request", lastError = "")
     try { Db.get(this).usage("command", "turn") } catch (_: Exception) {}
 
@@ -1963,6 +1964,10 @@ class VoiceService : Service() {
           Bus.setStatus("Executing")
           val out = JSONArray()
           val pendingVoice = ArrayList<String>()
+          var lastToolName = ""
+          var lastToolResult = ""
+          var batchHadError = false
+          var batchNeedsUser = false
           for (i in 0 until calls.length()) {
             val c = calls.getJSONObject(i)
             val name = c.getString("name"); val args = c.optJSONObject("args") ?: JSONObject()
@@ -2001,6 +2006,7 @@ class VoiceService : Service() {
                 try { maybeNudgeUserInput(name, args, rr, pendingVoice) } catch (_: Exception) {}
                 noteSession(status = "task_error", activeGoal = lastTaskNote, lastStep = "$name: ${rr.take(120)}", pending = "ask user or try different approach after $name failure", lastError = rr.take(200))
                 out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, rr))))
+                lastToolName = name; lastToolResult = rr; batchHadError = batchHadError || !alreadyBlocked; batchNeedsUser = batchNeedsUser || rr.contains("CONFIRMATION REQUIRED") || rr.contains("ACTION_BLOCKED_SENSITIVE") || rr.contains("needs_user", true)
               } else {
                 synchronized(toolFailCounts) { toolFailCounts.remove(sig) }
                 val hardFail = r.startsWith("error") || r.startsWith("timeout") || r.contains("timed out", true) || r.contains("permission missing", true)
@@ -2015,11 +2021,13 @@ class VoiceService : Service() {
                 try { maybeNudgeUserInput(name, args, rr, pendingVoice) } catch (_: Exception) {}
                 noteSession(status = if (hardFail) "task_error" else "executing", activeGoal = lastTaskNote, lastStep = "$name: ${rr.take(120)}", pending = if (hardFail) "retry or adapt after $name failure" else "continue task after $name", lastError = if (hardFail) rr.take(200) else "")
                 out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, rr))))
+                lastToolName = name; lastToolResult = rr; batchHadError = batchHadError || hardFail; batchNeedsUser = batchNeedsUser || rr.contains("CONFIRMATION REQUIRED") || rr.contains("ACTION_BLOCKED_SENSITIVE")
               }
             } catch (e: Exception) {
               Bus.diag("tool", "guard error: ${e.message}")
               val fallback = if (executed) r else try { Tools.run(this, name, args) } catch (x: Exception) { "error: ${x.message}" }
               try { out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, fallback)))) } catch (_: Exception) {}
+              lastToolName = name; lastToolResult = fallback; batchHadError = true
             }
           }
           ws?.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", out)).toString())
@@ -2027,6 +2035,31 @@ class VoiceService : Service() {
             val voiceMsg = pendingVoice.last().take(280)
             try { tellModel("[System - speak to user now, concise] $voiceMsg") } catch (_: Exception) {}
           }
+          // Anti-silence continuation: for END_TO_END goals, nudge model to continue or synthesize.
+          try {
+            val goal = lastTaskNote.trim()
+            if (goal.isNotBlank() && !batchNeedsUser && pendingVoice.isEmpty() && isSaraActive && !TaskControl.isStop(Bus.lastUser)) {
+              val eval = DualBrainCoordinator.evaluateCompletion(goal, lastToolName, lastToolResult, batchHadError, batchNeedsUser)
+              if (eval.mode == TaskCompletion.Mode.END_TO_END && eval.status == TaskCompletion.Status.CONTINUE) {
+                if (DualBrainCoordinator.canContinue(goal)) {
+                  DualBrainCoordinator.noteContinuation()
+                  val left = (4 - DualBrainCoordinator.continuationCount()).coerceAtLeast(0)
+                  Bus.diag("CONTINUE", "end-to-end continuation ${DualBrainCoordinator.continuationCount()}/4 reason=${eval.reason}")
+                  noteSession(status = "continuing", activeGoal = goal, lastStep = "continuation after $lastToolName", pending = "complete end-to-end goal")
+                  tellModel(TaskCompletion.continuationPrompt(goal, eval.reason, left))
+                } else {
+                  val msg = "I reached the continuation limit before fully finishing. Partial result so far: ${lastToolResult.take(220)}"
+                  Bus.add("system", msg, true)
+                  try { tellModel("[System - speak to user now, concise] $msg") } catch (_: Exception) {}
+                  noteSession(status = "blocked", activeGoal = goal, lastStep = "continuation cap reached", pending = "user decides next step", lastError = "continuation cap")
+                }
+              } else if (eval.status == TaskCompletion.Status.BLOCKED && eval.mode == TaskCompletion.Mode.END_TO_END) {
+                val msg = "I couldn't fully complete this end-to-end task. Blocker: ${eval.reason.take(180)}. Partial result: ${lastToolResult.take(180)}"
+                Bus.add("system", msg, true)
+                try { tellModel("[System - speak to user now, concise] $msg") } catch (_: Exception) {}
+              }
+            }
+          } catch (_: Exception) {}
           Bus.setStatus(if (isSaraActive) "Listening" else "Listening for wake phrase")
         }.start()
       }
