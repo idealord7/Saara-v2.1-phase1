@@ -241,12 +241,17 @@ object SkillRegistry {
   }
 
   private fun saveIndex(c: Context, arr: JSONArray) {
-    var out = arr
-    var s = out.toString()
+    var out: JSONArray = arr
+    var s: String = out.toString()
     while (s.length > MAX_INDEX_CHARS && out.length() > 0) {
       val trimmed = JSONArray()
-      for (i in 0 until out.length() - 1) trimmed.put(out.optJSONObject(i))
-      out = trimmed; s = out.toString()
+      val keep = out.length() - 1
+      for (i in 0 until keep) {
+        val item = out.optJSONObject(i) ?: continue
+        trimmed.put(item)
+      }
+      out = trimmed
+      s = out.toString()
     }
     Prefs.put(c, PREF_KEY, s)
   }
