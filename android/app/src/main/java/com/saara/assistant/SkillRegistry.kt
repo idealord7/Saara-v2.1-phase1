@@ -187,7 +187,7 @@ object SkillRegistry {
   private fun parseManifest(repo: String, body: String, baseRaw: String): List<Triple<String, String, String>> {
     val out = ArrayList<Triple<String, String, String>>()
     try {
-      val root = if (body.trim().startsWith("[")) JSONObject().put("skills", JSONArray(body)) else JSONObject(body)
+      val root = if (body.trim().startsWith("[")) JSONObject().put("skills", JSONArray(body as String)) else JSONObject(body as String)
       val arr = root.optJSONArray("skills") ?: root.optJSONArray("items") ?: JSONArray()
       for (i in 0 until min(arr.length(), MAX_SKILLS_PER_REPO)) {
         val o = arr.optJSONObject(i) ?: continue
@@ -236,7 +236,7 @@ object SkillRegistry {
   }
 
   private fun loadIndex(c: Context): JSONArray {
-    val raw = Prefs.get(c).getString(PREF_KEY, "[]").orEmpty()
+    val raw: String = Prefs.get(c).getString(PREF_KEY, "[]") ?: "[]"
     return try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
   }
 
