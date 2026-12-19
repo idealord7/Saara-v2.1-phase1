@@ -151,6 +151,27 @@ object Tools {
     }
     val confirmation = TaskControl.confirmationFor(name, a)
     if (confirmation != null && !TaskControl.isApproved()) return TaskControl.request(confirmation, TaskControl.actionKey(name, a))
+
+    val sensitive = DualBrainCoordinator.isSensitivePaymentAction(name, a, Bus.lastUser)
+    val secretEntry = DualBrainCoordinator.isSecretEntryAction(a)
+    if (secretEntry) {
+      DualBrainCoordinator.emitCallback("sensitive_blocked", "local", Bus.lastUser, "Blocked secret/credential entry automation ($name).")
+      return "ACTION_BLOCKED_SENSITIVE: Saara cannot automate or capture PINs, passwords, OTPs, or biometric prompts. Please enter it manually; I can continue after you confirm."
+    }
+    if (sensitive) {
+      val optIn = Prefs.on(c, "f_sensitive_payment_assist", false)
+      if (!optIn) {
+        DualBrainCoordinator.emitCallback("sensitive_opt_in_required", "local", Bus.lastUser, "Sensitive/payment assistance is OFF.")
+        return "ACTION_BLOCKED_SENSITIVE: Payment/sensitive app assistance is OFF. Enable 'Allow Payment & Sensitive App Assistance' in Settings to continue."
+      }
+      val actionKey = "sensitive:" + TaskControl.actionKey(name, a)
+      if (!TaskControl.isApprovedAction(actionKey)) {
+        val summary = "Allow sensitive action '$name' for: ${Bus.lastUser.take(120)} (target=${a.optString("target").ifBlank { a.optString("text").ifBlank { a.optString("label") } }.take(60)})"
+        DualBrainCoordinator.emitCallback("sensitive_confirm", "local", Bus.lastUser, summary)
+        return TaskControl.request(summary, actionKey)
+      }
+    }
+
     try { Db.get(c).recall(Bus.lastUser, 6) } catch (_: Exception) {} // pre-task memory touch/prune
     val goal = Bus.lastUser.take(500)
     if (name !in readOnly) {

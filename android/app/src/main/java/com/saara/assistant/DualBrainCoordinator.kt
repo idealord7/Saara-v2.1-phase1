@@ -74,9 +74,34 @@ object DualBrainCoordinator {
     }
   }
 
+  private val SENSITIVE_APP_HINTS = listOf("upi","paytm","phonepe","gpay","google pay","bhim","bank","banking","paypal","stripe","razorpay","wallet","credit card","debit card","netbanking")
+  private val SECRET_FIELD_HINTS = listOf("pin","upi pin","otp","one time password","password","passcode","cvv","biometric","fingerprint","face id")
+
+  fun isSensitivePaymentAction(name: String, a: JSONObject, goal: String): Boolean {
+    val g = goal.lowercase()
+    val blob = (a.toString() + " " + g).lowercase()
+    if (SENSITIVE_APP_HINTS.any { blob.contains(it) }) return true
+    if (name == "device_control" && a.optString("action").equals("open_app", true)) {
+      val t = a.optString("target").lowercase()
+      if (SENSITIVE_APP_HINTS.any { t.contains(it) }) return true
+    }
+    if (name == "ui_action") {
+      val text = listOf(a.optString("text"), a.optString("label"), a.optString("field_label"), a.optString("query"), a.optString("field_id")).joinToString(" ").lowercase()
+      if (SENSITIVE_APP_HINTS.any { text.contains(it) }) return true
+      if (listOf("pay","payment","checkout","send money","transfer","amount","upi").any { text.contains(it) || g.contains(it) }) return true
+    }
+    return false
+  }
+
+  fun isSecretEntryAction(a: JSONObject): Boolean {
+    val text = listOf(a.optString("text"), a.optString("label"), a.optString("field_label"), a.optString("query"), a.optString("field_id"), a.optString("op")).joinToString(" ").lowercase()
+    return SECRET_FIELD_HINTS.any { text.contains(it) }
+  }
+
   fun isHighImpact(name: String, a: JSONObject, goal: String): Boolean {
     val n = name.lowercase()
     val g = goal.lowercase()
+    if (isSensitivePaymentAction(name, a, goal)) return true
     if (n in setOf("send_whatsapp", "send_sms", "make_call", "send_email", "delete", "post", "submit")) return true
     if (n == "ui_action") {
       val op = a.optString("op").lowercase()

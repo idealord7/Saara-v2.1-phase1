@@ -71,6 +71,8 @@ object TaskControl {
   private fun isActionApproved(key: String): Boolean =
     key.isNotBlank() && approvedAction == key && System.currentTimeMillis() - approvedActionAt <= APPROVED_ACTION_TTL_MS
 
+  fun isApprovedAction(key: String): Boolean = isActionApproved(key)
+
   private fun rememberApprovedAction() {
     if (requested.isNotBlank() && approvedAction.isBlank()) {
       // requested key is stored in approvedAction by request(); keep it

@@ -1545,6 +1545,11 @@ ${ref.take(12000)}"""
 
     // ---- SCREEN & OVERLAY ----
     addCategory("Screen & Overlay", "Screen & Overlay", "Screen automation, sharing, overlay, clipboard, and OCR actions.", listOf(
+      arrayOf("payment sensitive app assistance upi bank otp pin permission confirmation privacy", "payment", "sensitive", "upi", "permission") to { r ->
+        feature(r, "Allow Payment & Sensitive App Assistance", "Default OFF. When ON, Saara can assist in payment/sensitive apps only after explicit per-action confirmation. PIN/OTP/password/biometric entry is never automated.", "f_sensitive_payment_assist", false, { true }, "", {}) { c ->
+          c.addView(tv("Safety: requires opt-in + explicit Approve/Cancel for each sensitive action. No silent auto-approve on timeout/quota/fallback. Secure/FLAG_SECURE screens pause for manual control.", 11f, SUB))
+        }
+      },
       arrayOf("screen automation accessibility camera screen sharing live caption overlay floating bubble mic gating edge dock visibility clipboard copy paste screenask ocr summarize autofill extract", "screen", "overlay", "bubble", "mic", "dock", "clipboard", "ocr", "accessibility", "camera", "share") to { r ->
         feature(r, "Screen automation (Accessibility)", "Read screen, tap/type/scroll in other apps.", "f_ui", true, { a11yOn() }, "Enable Accessibility", { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         feature(r, "Camera & screen sharing", "Allow live camera/screen frames and one-shot screen capture/OCR.", "f_share", true, { has(Manifest.permission.CAMERA) }, "Allow camera", { requestPermissions(arrayOf(Manifest.permission.CAMERA), 3) })
