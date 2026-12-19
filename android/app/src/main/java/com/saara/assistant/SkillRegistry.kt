@@ -236,7 +236,7 @@ object SkillRegistry {
   }
 
   private fun loadIndex(c: Context): JSONArray {
-    val raw: String = Prefs.get(c).getString(PREF_KEY, "[]") ?: "[]"
+    val raw: String = Prefs.plain(c).getString(PREF_KEY, "[]") ?: "[]"
     return try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
   }
 
@@ -253,7 +253,7 @@ object SkillRegistry {
       out = trimmed
       s = out.toString()
     }
-    Prefs.put(c, PREF_KEY, s)
+    Prefs.plain(c).edit().putString(PREF_KEY, s).apply()
   }
 
   private fun meta(o: JSONObject): SkillMeta = SkillMeta(
