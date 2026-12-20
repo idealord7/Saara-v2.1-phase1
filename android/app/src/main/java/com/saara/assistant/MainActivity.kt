@@ -296,6 +296,24 @@ class MainActivity : AppCompatActivity() {
   }
 
   // ---------- CHAT ----------
+  private fun showDiagnosticsDialog() {
+    val lines = Bus.diagSnapshot(120)
+    val msg = if (lines.isEmpty()) "No diagnostics captured yet." else lines.joinToString("\n")
+    val sv = ScrollView(this)
+    val tv = tv(msg, 11f, TXT)
+    tv.setPadding(dp(16), dp(12), dp(16), dp(12))
+    tv.setTextIsSelectable(true)
+    sv.addView(tv)
+    AlertDialog.Builder(this).setTitle("Diagnostics (debug)").setView(sv)
+      .setPositiveButton("Close", null)
+      .setNeutralButton("Copy") { _, _ ->
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("saara-diagnostics", msg))
+        Toast.makeText(this, "Diagnostics copied", Toast.LENGTH_SHORT).show()
+      }
+      .show()
+  }
+
   private fun buildChat(): View {
     val box = LinearLayout(this); box.orientation = LinearLayout.VERTICAL; box.setBackgroundColor(BG)
     val fr = FrameLayout(this)
@@ -326,6 +344,11 @@ class MainActivity : AppCompatActivity() {
     // Gemini-style bottom composer
     val composerWrap = LinearLayout(this); composerWrap.orientation = LinearLayout.HORIZONTAL; composerWrap.gravity = Gravity.BOTTOM
     composerWrap.setPadding(dp(10), dp(6), dp(10), dp(10))
+
+    val dbgBtn = tv("≡", 16f, SUB); dbgBtn.gravity = Gravity.CENTER; dbgBtn.background = bg(SURF2, 18)
+    dbgBtn.setOnClickListener { showDiagnosticsDialog() }
+    val dbgLp = LinearLayout.LayoutParams(dp(36), dp(36)); dbgLp.gravity = Gravity.BOTTOM; dbgLp.rightMargin = dp(6); dbgLp.bottomMargin = dp(4)
+    composerWrap.addView(dbgBtn, dbgLp)
 
     val plusBtn = tv("+", 24f, TXT, true); plusBtn.gravity = Gravity.CENTER; plusBtn.background = bg(SURF2, 24)
     plusBtn.setPadding(0, 0, 0, dp(2))
@@ -482,8 +505,11 @@ class MainActivity : AppCompatActivity() {
   private fun startDictation() {
     val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
     i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
+    i.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "bn-BD")
+    i.putStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_SUPPORTED_LANGUAGES, arrayListOf("bn-BD", "bn-IN", "en-IN", "en-US", "hi-IN"))
     i.putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-    i.putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Speak your message for Saara")
+    i.putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Speak your message for Saara (Bangla/English)")
     try { startActivityForResult(i, 41) } catch (_: Exception) { toast("Voice dictation is not available on this device.") }
   }
 

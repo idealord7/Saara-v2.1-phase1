@@ -1243,6 +1243,18 @@ class VoiceService : Service() {
     pendingVoice?.add(msg)
   }
 
+  private fun riskyAsrConfirmation(text: String): String? {
+    val n = normForCompare(text)
+    val words = n.split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (words.isEmpty() || words.size > 8) return null
+    val risky = listOf("hack", "hacker", "hacking", "root", "jailbreak", "wipe", "malware", "virus", "ddos")
+    val hit = risky.firstOrNull { r -> words.any { it == r || it.startsWith(r) } }
+      ?: if (n.contains("factory reset")) "factory reset" else null
+      ?: return null
+    // If user is clearly giving a benign/contextual phrase, don't block. Keep guard narrow.
+    return "I may have misheard a risky word ('$hit') in: \"${text.take(80)}\". Please say the full command again clearly if you really meant it."
+  }
+
   private fun processUtterance(text: String) {
     if (text.isBlank()) return
     val cleaned = extractWakeCommand(text)?.takeIf { it.isNotBlank() } ?: text.trim()
@@ -1262,6 +1274,12 @@ class VoiceService : Service() {
       main.removeCallbacks(endToEndWatchdog)
       noteSession(status = "stopped_task", lastStep = "user requested stop", pending = lastTaskNote.ifBlank { "" }, lastError = "")
       Bus.add("system", "Done: Stopped current task", true)
+      resetSessionTimer(); return
+    }
+    val riskyAsr = riskyAsrConfirmation(cleaned)
+    if (riskyAsr != null) {
+      Bus.add("saara", riskyAsr, true)
+      try { speakLocal(riskyAsr) } catch (_: Exception) {}
       resetSessionTimer(); return
     }
     resetToolFailureGuard()

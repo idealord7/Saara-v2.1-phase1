@@ -42,6 +42,8 @@ object DualBrainCoordinator {
     // Avoid spamming repeated identical failure stops in chat.
     if (key == lastCallbackKey && (now - lastCallbackTs) < 8000L) return
     lastCallbackKey = key; lastCallbackTs = now
+    val noisy = kind.endsWith("_fallback") || kind.endsWith("_error") || kind.contains("raw", true)
+    if (noisy) return // diagnostics drawer/log only; no chat bubble spam
     try { Bus.add("system", "Dual-Brain $kind: ${detail.take(180)}", true) } catch (_: Exception) {}
   }
 

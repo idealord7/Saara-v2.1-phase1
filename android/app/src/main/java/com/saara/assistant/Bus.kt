@@ -35,8 +35,14 @@ object Bus {
   )
   private val NOISE_CONTAINS = listOf(
     "voice rejected:", "below_threshold", "wake_audio", "live_audio", "media_playback",
-    "retrying with model fallback"
+    "retrying with model fallback", "model fallback:", "model fallback used:", "brain ", "detected ", "retrying with available models",
+    "dualbrain raw", "dual-brain raw"
   )
+  private val DIAG_MAX = 120
+  private val diagLines = ArrayList<String>()
+  @Synchronized fun diagSnapshot(limit: Int = 80): List<String> = diagLines.takeLast(limit).toList()
+  @Synchronized private fun rememberDiag(line: String) { diagLines.add(line); while (diagLines.size > DIAG_MAX) diagLines.removeAt(0) }
+
   fun isChatNoise(role: String, text: String): Boolean {
     if (role == "tool") return true
     if (role != "system") return false
@@ -47,10 +53,14 @@ object Bus {
     if (t.startsWith("connecting") && t.length < 80) return true
     if (t.startsWith("connected") && t.contains("wake")) return true
     if (t.startsWith("disconnected") && t.length < 120) return true
+    if (t.startsWith("{") || t.startsWith("```json") || t.contains("\"tool\"") || t.contains("\"verified\"")) return true
+    if (t.contains("model fallback") && t.contains("failed attempt")) return true
     return false
   }
   fun diag(tag: String, text: String) {
-    try { android.util.Log.i("SaaraDiag", "[$tag] $text") } catch (_: Exception) {}
+    val line = "[${tag}] ${text.take(500)}"
+    try { android.util.Log.i("SaaraDiag", line) } catch (_: Exception) {}
+    rememberDiag(line)
   }
 
   fun init(c: Context) {

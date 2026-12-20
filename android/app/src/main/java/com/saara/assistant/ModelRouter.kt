@@ -23,6 +23,39 @@ object ModelRouter {
     .callTimeout(45, TimeUnit.SECONDS)
     .build()
 
+  private data class Circuit(@Volatile var failures: Int = 0, @Volatile var openUntilMs: Long = 0L, @Volatile var lastNoticeMs: Long = 0L)
+  private val circuits = java.util.concurrent.ConcurrentHashMap<String, Circuit>()
+  private fun circuit(key: String) = circuits.getOrPut(key) { Circuit() }
+  private fun isCircuitOpen(key: String): Boolean = System.currentTimeMillis() < circuit(key).openUntilMs
+  private fun circuitRemainingSec(key: String): Long = ((circuit(key).openUntilMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(1L)
+  private fun noteQuotaFailure(key: String, code: Int, msg: String) {
+    val c = circuit(key)
+    c.failures = (c.failures + 1).coerceAtMost(10)
+    val isQuota = code == 429 || msg.contains("429", true) || msg.contains("quota", true) || msg.contains("RESOURCE_EXHAUSTED", true) || msg.contains("rate limit", true)
+    val base = if (isQuota) 30_000L else 8_000L
+    val backoff = (base * (1L shl (c.failures - 1).coerceAtMost(5))).coerceAtMost(10 * 60_000L)
+    c.openUntilMs = maxOf(c.openUntilMs, System.currentTimeMillis() + backoff)
+  }
+  private fun noteSuccess(key: String) { circuits.remove(key) }
+  private fun notifyOnce(key: String, text: String) {
+    val c = circuit(key)
+    val now = System.currentTimeMillis()
+    if (now - c.lastNoticeMs < 60_000L) { Bus.diag("model", text); return }
+    c.lastNoticeMs = now
+    Bus.add("system", text, true)
+  }
+  internal fun isTtsModel(name: String): Boolean = name.contains("tts", true) || name.contains("preview-tts", true)
+  internal fun isTextIncompatibleForTask(task: ModelTask, name: String): Boolean {
+    val n = name.lowercase()
+    if (n.contains("live") && task != ModelTask.LIVE_VOICE) return true
+    if (n.contains("image") && task != ModelTask.VISION) return true
+    if (isTtsModel(n)) return task != ModelTask.LIVE_VOICE // never use TTS models for text/critic/reply/vision fallback
+    return false
+  }
+  internal fun circuitOpenForTest(key: String): Boolean = isCircuitOpen(key)
+  internal fun noteQuotaFailureForTest(key: String, code: Int = 429, msg: String = "429 quota") = noteQuotaFailure(key, code, msg)
+  internal fun resetCircuitsForTest() { circuits.clear() }
+
   fun brainAKey(c: Context): String = Prefs.secure(c).getString("brain_a_api_key", null)?.trim()?.takeIf { it.isNotBlank() }
     ?: Prefs.secure(c).getString("apiKey", "")?.trim().orEmpty()
   fun brainBKey(c: Context): String = Prefs.secure(c).getString("brain_b_api_key", "")?.trim().orEmpty()
@@ -88,7 +121,7 @@ object ModelRouter {
   fun lastStatus(c: Context): String = Prefs.plain(c).getString("model_last_status", "") ?: ""
   fun recordStatus(c: Context, status: String) {
     Prefs.plain(c).edit().putString("model_last_status", status.take(500)).putLong("model_last_status_ts", System.currentTimeMillis()).apply()
-    Bus.add("system", status, true)
+    Bus.diag("model", status)
   }
 
   fun candidatesFor(c: Context, task: ModelTask, preferred: String? = null): List<String> {
@@ -128,14 +161,15 @@ object ModelRouter {
     }
 
     // If we have supported cache, keep known-supported first but don't drop unknown user choices.
+    val ordered = LinkedHashSet<String>()
     if (supported.isNotEmpty()) {
       val supportedSet = supported.toSet()
-      val ordered = LinkedHashSet<String>()
       base.forEach { if (supportedSet.contains(it)) ordered.add(it) }
       base.forEach { if (!supportedSet.contains(it)) ordered.add(it) }
-      return ordered.filter { it.isNotBlank() }.distinct().take(8)
+    } else {
+      ordered.addAll(base)
     }
-    return base.filter { it.isNotBlank() }.distinct().take(8)
+    return ordered.filter { it.isNotBlank() && !isTextIncompatibleForTask(task, it) }.distinct().take(8)
   }
 
   fun isTransientError(msg: String?, code: Int = 0): Boolean {
@@ -182,11 +216,19 @@ object ModelRouter {
     for ((brainIndex, brain) in brains.toList().withIndex()) {
       val apiKey = brainKey(c, brain)
       if (apiKey.isBlank()) continue
-      var candidates = ArrayList(baseCandidates)
+      val cKey = "$brain:${task.name}"
+      if (isCircuitOpen(cKey)) {
+        Bus.diag("model", "Circuit open for brain $brain ${task.name.lowercase()} (${circuitRemainingSec(cKey)}s left); skipping.")
+        lastErr = RuntimeException("quota_circuit_open:${task.name.lowercase()}:wait ${circuitRemainingSec(cKey)}s")
+        continue
+      }
+      var candidates = ArrayList(baseCandidates.filter { !isTextIncompatibleForTask(task, it) })
+      if (candidates.isEmpty()) candidates = ArrayList(baseCandidates)
       var refreshed = false
       var idx = 0
       while (idx < candidates.size) {
         val model = candidates[idx]
+        if (isTextIncompatibleForTask(task, model)) { idx++; continue }
         val maxTry = if (auto) retries + 1 else 1
         var attempt = 1
         while (attempt <= maxTry) {
@@ -196,6 +238,7 @@ object ModelRouter {
             val ms = System.currentTimeMillis() - t0
             attempts.add(ModelAttempt(model, task, true, ms = ms))
             recordBrainStatus(c, brain, "OK: $model (${task.name.lowercase()})")
+            noteSuccess(cKey)
             val switchedBrain = brainIndex > 0
             val status = when {
               switchedBrain -> "Brain $brain failover used: $model for ${task.name.lowercase()} after previous brain/key failure."
@@ -203,7 +246,7 @@ object ModelRouter {
               else -> "Model used: $model (${task.name.lowercase()})."
             }
             Prefs.plain(c).edit().putString("model_last_used", model).putString("model_last_status", status).putLong("model_last_status_ts", System.currentTimeMillis()).apply()
-            if (switchedBrain || idx > 0 || attempt > 1) Bus.add("system", status, true)
+            if (switchedBrain || idx > 0 || attempt > 1) Bus.diag("model", status)
             return ModelResult(text, model, attempts)
           } catch (e: Exception) {
             val ms = System.currentTimeMillis() - t0
@@ -212,18 +255,26 @@ object ModelRouter {
             lastErr = e
             val transient = isTransientError(msg)
             val unavailable = isModelUnavailable(msg)
-            val authOrQuota = msg.contains("401", true) || msg.contains("403", true) || msg.contains("429", true) || msg.contains("quota", true) || msg.contains("API key", true) || msg.contains("PERMISSION_DENIED", true) || msg.contains("RESOURCE_EXHAUSTED", true)
+            val quota = msg.contains("429", true) || msg.contains("quota", true) || msg.contains("RESOURCE_EXHAUSTED", true) || msg.contains("rate limit", true)
+            val authOrQuota = msg.contains("401", true) || msg.contains("403", true) || quota || msg.contains("API key", true) || msg.contains("PERMISSION_DENIED", true)
             recordBrainStatus(c, brain, "Failed: ${msg.take(180)}")
             Prefs.plain(c).edit().putString("model_last_status", "Brain $brain / $model failed (${task.name.lowercase()}): ${msg.take(180)}").putLong("model_last_status_ts", System.currentTimeMillis()).apply()
             if (!auto && !hasDualBrain(c)) throw e
+            if (quota) {
+              noteQuotaFailure(cKey, 429, msg)
+              notifyOnce(cKey, "AI quota/rate limit hit for ${task.name.lowercase()}. Pausing background retries for ${circuitRemainingSec(cKey)}s.")
+              idx = candidates.size
+              break
+            }
             if (attempt < maxTry && transient && !unavailable && !authOrQuota) {
-              Bus.add("system", "Brain $brain model $model busy/error, retrying ($attempt/$maxTry)...", true)
-              try { Thread.sleep((delay.toLong() * attempt).coerceAtMost(5000L)) } catch (_: Exception) {}
+              Bus.diag("model", "Brain $brain model $model busy/error, retrying ($attempt/$maxTry)...")
+              val backoff = (delay.toLong() * (1L shl (attempt - 1).coerceAtMost(4))).coerceAtMost(12_000L)
+              try { Thread.sleep(backoff) } catch (_: Exception) {}
               attempt++
               continue
             }
             if ((transient || unavailable) && idx < candidates.lastIndex) {
-              Bus.add("system", "Brain $brain model $model unavailable (${msg.take(120)}). Switching to ${candidates[idx + 1]}...", true)
+              Bus.diag("model", "Brain $brain model $model unavailable (${msg.take(120)}). Switching to ${candidates[idx + 1]}...")
               break
             }
             if (unavailable && !refreshed && auto) {
@@ -232,21 +283,21 @@ object ModelRouter {
               if (fresh.isNotEmpty()) {
                 val merged = LinkedHashSet<String>()
                 candidates.forEach { merged.add(it) }
-                fresh.filter { !it.contains("live", true) && !it.contains("tts", true) && !it.contains("image", true) }.forEach { merged.add(it) }
-                candidates = ArrayList(merged)
+                fresh.filter { !isTextIncompatibleForTask(task, it) }.forEach { merged.add(it) }
+                candidates = ArrayList(merged.filter { !isTextIncompatibleForTask(task, it) })
                 saveSupportedCache(c, candidates)
-                Bus.add("system", "Detected ${fresh.size} supported models; retrying with available models...", true)
+                Bus.diag("model", "Detected ${fresh.size} supported models; retrying with available models...")
                 idx = -1
                 break
               }
             }
             if ((authOrQuota || transient || unavailable) && brainIndex < brains.size - 1) {
-              Bus.add("system", "Brain $brain failed (${msg.take(120)}). Failing over to Brain ${brains.toList()[brainIndex + 1]}...", true)
+              Bus.diag("model", "Brain $brain failed (${msg.take(120)}). Failing over to Brain ${brains.toList()[brainIndex + 1]}...")
               idx = candidates.size // break model loop, continue brain loop
               break
             }
             if (!transient && !unavailable && idx < candidates.lastIndex) {
-              Bus.add("system", "Model $model failed (${msg.take(120)}). Trying ${candidates[idx + 1]}...", true)
+              Bus.diag("model", "Model $model failed (${msg.take(120)}). Trying ${candidates[idx + 1]}...")
               break
             }
             if (brainIndex >= brains.size - 1) throw e
