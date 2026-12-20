@@ -307,7 +307,7 @@ class MainActivity : AppCompatActivity() {
     AlertDialog.Builder(this).setTitle("Diagnostics (debug)").setView(sv)
       .setPositiveButton("Close", null)
       .setNeutralButton("Copy") { _, _ ->
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         cm.setPrimaryClip(android.content.ClipData.newPlainText("saara-diagnostics", msg))
         Toast.makeText(this, "Diagnostics copied", Toast.LENGTH_SHORT).show()
       }
