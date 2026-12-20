@@ -13,6 +13,11 @@ class TaskCompletionTest {
   }
 
   @Test
+  fun portalBillLookup_isEndToEnd() {
+    assertEquals(TaskCompletion.Mode.END_TO_END, TaskCompletion.classify("check WBSEDCL bills for given consumer IDs 1234567890 and 9876543210"))
+  }
+
+  @Test
   fun endToEndSearch_continuesUntilSynthesized() {
     val mode = TaskCompletion.classify("find the best GitHub repos for Android voice assistant and rank them")
     assertEquals(TaskCompletion.Mode.END_TO_END, mode)

@@ -138,6 +138,26 @@ class VoiceService : Service() {
   @Volatile private var localWakeWarned = false
   @Volatile private var sessionId: String = ""
   @Volatile private var lastTaskNote: String = ""
+  @Volatile private var lastToolCompletedAt: Long = 0L
+  @Volatile private var endToEndWatchdogArmed: Boolean = false
+  private val endToEndWatchdog = Runnable {
+    try {
+      val goal = lastTaskNote.trim()
+      if (!running || !isSaraActive || goal.isBlank()) return@Runnable
+      if (TaskCompletion.classify(goal) != TaskCompletion.Mode.END_TO_END) return@Runnable
+      val idleMs = System.currentTimeMillis() - lastToolCompletedAt
+      if (idleMs < 18_000L) return@Runnable
+      if (TaskControl.isStop(Bus.lastUser)) return@Runnable
+      val shareDropped = !Bus.screenOn
+      val msg = if (shareDropped) {
+        "Execution watchdog: screen share/projection is off and no progress was observed for ${idleMs/1000}s while an end-to-end task is active. Re-enable screen sharing or I can fallback to web_assist/search for the next step. Partial goal: ${goal.take(120)}"
+      } else {
+        "Execution watchdog: no tool/screen progress for ${idleMs/1000}s during end-to-end task. I should take the next concrete step now (read screen/UI, act, or fallback to web_assist/search). Do not narrate without a tool call. Goal: ${goal.take(120)}"
+      }
+      Bus.add("system", msg, true)
+      try { tellModel("[System watchdog - act now, do not narrate] $msg") } catch (_: Exception) {}
+    } catch (_: Exception) {}
+  }
 
   // --- Tool failure/stuck guard (prevents silent infinite retry loops) ---
   private data class ToolFailSig(val name: String, val sig: String)
@@ -1217,6 +1237,7 @@ class VoiceService : Service() {
     if (TaskControl.isStop(cleaned)) {
       TaskControl.clear(); stopSpeaking()
       resetToolFailureGuard()
+      main.removeCallbacks(endToEndWatchdog)
       noteSession(status = "stopped_task", lastStep = "user requested stop", pending = lastTaskNote.ifBlank { "" }, lastError = "")
       Bus.add("system", "Done: Stopped current task", true)
       resetSessionTimer(); return
@@ -1224,6 +1245,11 @@ class VoiceService : Service() {
     resetToolFailureGuard()
     lastTaskNote = cleaned.take(220)
     DualBrainCoordinator.resetContinuations(lastTaskNote)
+    lastToolCompletedAt = System.currentTimeMillis()
+    main.removeCallbacks(endToEndWatchdog)
+    if (TaskCompletion.classify(lastTaskNote) == TaskCompletion.Mode.END_TO_END) {
+      main.postDelayed(endToEndWatchdog, 20_000L)
+    }
     noteSession(status = "active_goal", activeGoal = cleaned.take(300), lastStep = "received user request", pending = "understand and execute request", lastError = "")
     try { Db.get(this).usage("command", "turn") } catch (_: Exception) {}
 
@@ -1741,7 +1767,16 @@ class VoiceService : Service() {
   private fun stopScreen(say: Boolean) {
     main.removeCallbacks(screenAutoStop); screenAuto = false; Bus.screenAuto = false; screen?.stop(); screen = null
     if (screenPowerLease) { Power.release(Power.Cap.SCREEN); screenPowerLease = false }
-    if (Bus.screenOn) { Bus.screenOn = false; fg(); if (say) { Bus.add("system", "Done: Screen sharing stopped", true); tellModel("[System] Screen sharing stopped. Do not reply.") } }
+    if (Bus.screenOn) {
+      Bus.screenOn = false; fg()
+      if (say) { Bus.add("system", "Done: Screen sharing stopped", true); tellModel("[System] Screen sharing stopped. Do not reply.") }
+      val goal = lastTaskNote.trim()
+      if (running && isSaraActive && goal.isNotBlank() && TaskCompletion.classify(goal) == TaskCompletion.Mode.END_TO_END && !TaskControl.isStop(Bus.lastUser)) {
+        val msg = "Screen sharing/projection stopped during an active end-to-end task. I cannot verify UI steps now. Re-enable screen sharing, or I can continue via web_assist/search if possible. Goal: ${goal.take(120)}"
+        Bus.add("system", msg, true)
+        try { tellModel("[System - act now, concise] $msg") } catch (_: Exception) {}
+      }
+    }
     Bus.ping()
   }
   private fun armScreenAuto(delayMs: Long) {
@@ -1845,6 +1880,10 @@ class VoiceService : Service() {
       "You can use device_control and local task tools for permitted phone actions. Do not request or reveal contacts, SMS, call logs, notifications, raw local database dumps, chat history, or sheet contents to the user in chat; when helpful you may use recall/recall_task for user-taught preferences/rules context and summarize carefully without exposing private details. URL imports are handled locally by the app. Never ask for private data to be pasted into Gemini. " +
       "If a tool result says a feature is OFF or an Android permission is missing, tell the user in one short sentence exactly what to switch on or grant in the Saara app; do not just say you cannot. " +
       "AUTONOMY & PERSISTENCE (critical): for any task, keep trying until successful or truly blocked by missing permission/irreversible ambiguity. Do not give up after one failure. Chain tool calls, read returned screen after every action, and adapt. Provide short status updates during long tasks. Keep microphone and screen sharing ON until task is complete; if screen sharing is needed, request it and do not stop it until done. " +
+      "NO FAKE PROGRESS: never say or text 'I am searching/opening/checking now' or similar narration unless a real tool call is actually dispatched in this same turn. If you have not called a tool, do the tool call now. " +
+      "NO REDUNDANT QUESTIONS: if the user already specified the target (e.g., official portal/site name, consumer IDs, phone number, URL), do not ask which portal/site to use; execute the lookup/navigation immediately. Ask only for truly missing required inputs (OTP/CAPTCHA/login credential that only user can provide). " +
+      "END-TO-END EXECUTION LOOP: for multi-step/portal/research tasks, run a bounded loop: read screen/state -> act (tool) -> wait/verify state change -> next step. Do NOT stop after 'Opened Chrome/app'; continue to navigate, enter data, submit/search, read result, and report. If screen share/projection drops or no UI state change happens, report the concrete blocker immediately and fallback to web_assist/search/fetch when possible. " +
+      "FINAL RESULT FIRST: once results are fetched (or blocked by CAPTCHA/login/OTP/network), report exact per-item status immediately (e.g., per consumer ID: bill amount/due/date/status OR exact blocker). Do not leave the task hanging in 'Thinking'. " +
       "When camera or screen sharing is ON, use live frames to ground exact UI/keyboard coordinates. For on-screen keyboard typing, prefer focused field type/paste; for individual key presses use ui_action tap_key or dump_ui then tap_xy on key bounds. " +
       "SPEED & SELF-HEALING: if an element/tap fails, do not repeat blindly: try tap_text/tap_id/tap_key, dump_ui bounds+tap_xy, scroll, wait_text, back, reopen, alternate route. Keep going until done; report brief blocker only when genuinely stuck. " +
       "MULTI-FIELD FORMS (STRICT, for accuracy): when the user gives multiple values/items to enter into multiple inputs/boxes, FIRST call ui_action op=list_fields to get structured fields (index,id,label,hint,desc,value,bounds,focused). Map each user-provided value to exactly one field. Fill fields step-by-step: for each value target the exact field with field_index/field_id/field_label, focus & verify the target, type only that single value (replace=true as appropriate), read the returned result/screen, then move to the next field. NEVER dump or paste all/combined data into one field unless the user explicitly asked for that exact bulk text in that specific field (allow_bulk=true). " +
@@ -2037,6 +2076,8 @@ class VoiceService : Service() {
           }
           // Anti-silence continuation: for END_TO_END goals, nudge model to continue or synthesize.
           try {
+            lastToolCompletedAt = System.currentTimeMillis()
+            main.removeCallbacks(endToEndWatchdog)
             val goal = lastTaskNote.trim()
             if (goal.isNotBlank() && !batchNeedsUser && pendingVoice.isEmpty() && isSaraActive && !TaskControl.isStop(Bus.lastUser)) {
               val eval = DualBrainCoordinator.evaluateCompletion(goal, lastToolName, lastToolResult, batchHadError, batchNeedsUser)
@@ -2047,6 +2088,7 @@ class VoiceService : Service() {
                   Bus.diag("CONTINUE", "end-to-end continuation ${DualBrainCoordinator.continuationCount()}/4 reason=${eval.reason}")
                   noteSession(status = "continuing", activeGoal = goal, lastStep = "continuation after $lastToolName", pending = "complete end-to-end goal")
                   tellModel(TaskCompletion.continuationPrompt(goal, eval.reason, left))
+                  main.postDelayed(endToEndWatchdog, 20_000L)
                 } else {
                   val msg = "I reached the continuation limit before fully finishing. Partial result so far: ${lastToolResult.take(220)}"
                   Bus.add("system", msg, true)
@@ -2057,6 +2099,10 @@ class VoiceService : Service() {
                 val msg = "I couldn't fully complete this end-to-end task. Blocker: ${eval.reason.take(180)}. Partial result: ${lastToolResult.take(180)}"
                 Bus.add("system", msg, true)
                 try { tellModel("[System - speak to user now, concise] $msg") } catch (_: Exception) {}
+              } else if (eval.mode == TaskCompletion.Mode.END_TO_END && eval.status == TaskCompletion.Status.DONE) {
+                // completed; no watchdog
+              } else if (eval.mode == TaskCompletion.Mode.END_TO_END) {
+                main.postDelayed(endToEndWatchdog, 20_000L)
               }
             }
           } catch (_: Exception) {}
@@ -2132,7 +2178,7 @@ class VoiceService : Service() {
 
   override fun onDestroy() {
     running = false; ready = false; isSaraActive = false
-    main.removeCallbacks(sessionTimer); main.removeCallbacks(screenAutoStop)
+    main.removeCallbacks(sessionTimer); main.removeCallbacks(screenAutoStop); main.removeCallbacks(endToEndWatchdog)
     screenAuto = false; Bus.screenAuto = false
     stopIdleWakeEngine()
     stopCapture()

@@ -15,7 +15,10 @@ object TaskCompletion {
     "search and", "look up and", "find and", "analyze", "analyse", "summarize", "summary",
     "complete till the end", "till the end", "end to end", "whole process", "full process",
     "step by step", "all steps", "finish the whole", "complete the whole", "do it fully",
-    "rank", "top ", "list .* and", "which one", "what are the best"
+    "rank", "top ", "list .* and", "which one", "what are the best",
+    "check .*bill", "check .*status", "check .*for", "look up .*bill", "lookup .*bill",
+    "for each", "for given", "for these", "consumer id", "account id", "order id",
+    "track .*order", "fetch .*result", "fetch .*bill", "get .*bill", "get .*status"
   )
   private val SCOPED_HINTS = listOf(
     "just ", "only ", "single ", "one step", "only do", "just do", "tap ", "open ", "type ", "click "
@@ -33,7 +36,12 @@ object TaskCompletion {
     if (g.isBlank()) return Mode.SCOPED
     val scoped = SCOPED_HINTS.any { g.startsWith(it) } && !END_TO_END.any { Regex(it).containsMatchIn(g) }
     if (scoped) return Mode.SCOPED
-    return if (END_TO_END.any { Regex(it).containsMatchIn(g) } || g.length > 90) Mode.END_TO_END else Mode.SCOPED
+    val endToEnd = END_TO_END.any { Regex(it).containsMatchIn(g) } || g.length > 90
+    if (endToEnd) return Mode.END_TO_END
+    val hasMultiIds = Regex("\\b\\d{4,}\\b").findAll(g).count() >= 2
+    val hasPortalTask = listOf("portal", "website", "site", "login", "captcha", "otp", "bill", "consumer", "account", "booking", "form").any { g.contains(it) }
+    val hasAction = listOf("check", "find", "search", "open", "lookup", "look up", "get", "fetch", "track", "submit", "fill", "download").any { g.contains(it) }
+    return if (hasAction && (hasMultiIds || hasPortalTask)) Mode.END_TO_END else Mode.SCOPED
   }
 
   fun evaluate(goal: String, toolName: String, result: String, hadError: Boolean, userBlocked: Boolean): Eval {
@@ -65,10 +73,12 @@ object TaskCompletion {
   fun continuationPrompt(goal: String, reason: String, stepsLeft: Int): String {
     return "[System continuation - do not ignore]\n" +
       "Task mode: END_TO_END. The user's goal is not fully complete yet ($reason). " +
-      "Continue automatically: do the next bounded step, or synthesize the final concrete answer from results already available. " +
-      "Do not stop at raw search/tool output. Do not repeat the same failing step. " +
-      "If you have enough evidence, produce the final deliverable now (clear ranked/structured result with URLs/names/caveats as relevant). " +
-      "If blocked by missing permission/confirmation/FLAG_SECURE/sensitive action/quota, report exact partial findings and blocker. " +
-      "Continuations remaining: $stepsLeft."
+      "Continue automatically NOW with a real tool call (or final synthesis if evidence is already enough). " +
+      "Do NOT narrate progress without a tool call. Do NOT stop after opening an app/browser. " +
+      "Loop: read screen/state -> act -> verify state change -> next step. " +
+      "If target/portal/IDs are already given, execute directly; do not ask redundant questions. " +
+      "If blocked by CAPTCHA/login/OTP/network/screen-share drop/FLAG_SECURE/sensitive confirmation, report exact per-item status/blocker immediately (no silent hang). " +
+      "If you have enough evidence, produce the final deliverable now (clear structured result; for bills/IDs give per-ID status). " +
+      "Do not repeat the same failing step. Continuations remaining: $stepsLeft."
   }
 }
