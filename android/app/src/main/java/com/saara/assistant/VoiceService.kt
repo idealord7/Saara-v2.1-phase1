@@ -107,8 +107,10 @@ class VoiceService : Service() {
   private var overlay: Overlay? = null
   private var cam: CamShare? = null
   private var screen: ScreenShare? = null
+  @Volatile private var screenStartingUntil: Long = 0L
+  @Volatile private var lastScreenStopReason: String = ""
   @Volatile private var screenAuto = false
-  private val screenAutoStop = Runnable { if (Bus.screenOn && screenAuto) stopScreen(true) }
+  private val screenAutoStop = Runnable { if (Bus.screenOn && screenAuto) stopScreen(true, "auto_timeout") }
   // Reuse MediaProjection consent for active session to avoid repeated system popups.
   @Volatile private var screenPermCode: Int = 0
   @Volatile private var screenPermData: Intent? = null
@@ -635,7 +637,7 @@ class VoiceService : Service() {
     stopIdleWakeEngine()
     stopCapture()
     stopCam(false)
-    stopScreen(false)
+    stopScreen(false, "teardown")
     stopSpeaking(); audioQ.clear()
     try { ws?.close(1000, "assistant_off") } catch (_: Exception) {}
     ws = null
@@ -719,9 +721,12 @@ class VoiceService : Service() {
       }
     }
 
-    if (!visible && Bus.screenOn) {
-      Bus.diag("bubble", "Screen sharing stopped because bubble was ${if (!present) "hidden" else "docked to edge"}.")
-      stopScreen(true)
+    if (ScreenShareGuard.shouldStopOnBubbleState(visible, Bus.screenOn, System.currentTimeMillis(), screenStartingUntil)) {
+      val reason = ScreenShareGuard.stopReasonForBubble(present)
+      Bus.diag("bubble", "Screen sharing stopped because bubble was ${if (!present) "hidden" else "docked to edge"} (reason=$reason).")
+      stopScreen(true, reason)
+    } else if (!visible && Bus.screenOn) {
+      Bus.diag("screen", "Ignored bubble ${if (!present) "hide" else "dock"} during screen-share startup grace window.")
     }
     if (bubbleMicGateEnabled()) {
       if (!visible) {
@@ -750,9 +755,9 @@ class VoiceService : Service() {
       if (micEnabled && !has(Manifest.permission.RECORD_AUDIO)) Bus.diag("mic", "Mic permission missing; mic features stay off.")
       if (micEnabled && bubbleMicGateEnabled() && !bubbleAllowsMic()) Bus.diag("bubble", "Mic paused: bubble is docked/hidden at edge (Bubble-Visibility Mic Gating).")
     }
-    if (!Prefs.on(this, "f_share", true)) { stopCam(false); stopScreen(false) }
+    if (!Prefs.on(this, "f_share", true)) { stopCam(false); stopScreen(false, "feature_off") }
     if (!Power.allows(this, Power.Cap.CAMERA)) stopCam(false)
-    if (!Power.allows(this, Power.Cap.SCREEN)) stopScreen(false)
+    if (!Power.allows(this, Power.Cap.SCREEN)) stopScreen(false, "power_mode")
     refreshNotif(); Bus.ping(); Bus.diag("gate", "Applied feature gates ($reason, power=${pm.key}).")
   }
 
@@ -804,7 +809,7 @@ class VoiceService : Service() {
     Bus.diag("ui", "Bubble drag-to-close: terminating Saara.")
     try { chatHead?.hide(); chatHead = null } catch (_: Exception) {}
     try { overlay?.hide() } catch (_: Exception) {}
-    try { stopScreen(false) } catch (_: Exception) {}
+    try { stopScreen(false, "drag_close") } catch (_: Exception) {}
     try { cam?.stop(); cam = null; Bus.camOn = false } catch (_: Exception) {}
     try { BubbleStandbyService.stop(this) } catch (_: Exception) {}
     try {
@@ -848,7 +853,7 @@ class VoiceService : Service() {
   private fun toggleScreenShareFromOverlay() {
     if (!Prefs.on(this, "f_share", true)) { Bus.add("system", "Camera & screen sharing is switched off in Settings > App features.", true); return }
     if (!running) { Bus.add("system", "Start Saara first, then share screen.", true); return }
-    if (Bus.screenOn) { stopScreen(true); return }
+    if (Bus.screenOn) { stopScreen(true, "user_toggle"); return }
     try {
       startActivity(Intent(this, ScreenAskActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
@@ -1682,7 +1687,7 @@ class VoiceService : Service() {
       "CAM_STOP" -> stopCam(true)
       "SCREEN_START" -> startScreen(i.getIntExtra("code", 0), projData(i), i.getBooleanExtra("auto", false))
       "SCREEN_CAPTURE" -> captureScreenOnce(i.getIntExtra("code", 0), projData(i), i.getStringExtra("mode") ?: "capture")
-      "SCREEN_STOP" -> stopScreen(true)
+      "SCREEN_STOP" -> stopScreen(true, "user_toggle")
     }
   }
 
@@ -1746,33 +1751,63 @@ class VoiceService : Service() {
     if (!Power.allows(this, Power.Cap.SCREEN)) { Power.acquire(Power.Cap.SCREEN, "screen_task"); screenPowerLease = true }
     if (data == null || code == 0) { Bus.add("system", "Screen sharing was not allowed.", true); if (screenPowerLease) { Power.release(Power.Cap.SCREEN); screenPowerLease = false }; return }
     cacheScreenPermission(code, data)
-    if (Bus.screenOn && screen != null) {
+    if (Bus.screenOn && screen != null && System.currentTimeMillis() > screenStartingUntil) {
       main.removeCallbacks(screenAutoStop); screenAuto = auto; Bus.screenAuto = auto
       if (auto) armScreenAuto(300_000L)
       Bus.diag("screen", "Screen sharing already active; reusing active session.")
       return
     }
-    main.removeCallbacks(screenAutoStop); screenAuto = auto; Bus.screenAuto = auto; Bus.screenOn = true; fg()
-    val s = screen ?: ScreenShare(this, { sendFrame(it) }, { main.post { stopScreen(true) } }).also { screen = it }
+    // Grace window prevents dock/edge-hide callbacks from racing the projection grant/start.
+    screenStartingUntil = System.currentTimeMillis() + 4000L
+    main.removeCallbacks(screenAutoStop); screenAuto = auto; Bus.screenAuto = auto
+    // Ensure foreground service is active with mediaProjection type before capture starts.
+    Bus.screenOn = true
+    fg()
+    // Never reuse a revoked/stale projection instance: create a fresh ScreenShare.
+    try { screen?.stop() } catch (_: Exception) {}
+    val s = ScreenShare(this, { sendFrame(it) }, { main.post { stopScreen(true, "projection_stop") } })
+    screen = s
     val err = s.start(code, data)
     if (err != null) {
       clearScreenPermission()
-      Bus.add("system", err, true); stopScreen(false); return
+      Bus.add("system", "Screen sharing failed: $err", true)
+      Bus.diag("screen", "Screen sharing start failed: $err")
+      stopScreen(false, "start_failed")
+      return
     }
+    screenStartingUntil = 0L
     Bus.add("system", if (auto) "Done: Screen sharing on for this task" else "Done: Screen sharing on", true)
     Bus.diag("screen", "Live screen frames are being sent to Gemini.")
     if (auto) armScreenAuto(300_000L)
     tellModel("[System] Screen sharing is now ON. Live screen frames are being sent to you. Use them to complete the user's mobile task." + if (auto) " This sharing was requested for the current task; it will be turned off automatically when the task is done." else "")
   }
-  private fun stopScreen(say: Boolean) {
-    main.removeCallbacks(screenAutoStop); screenAuto = false; Bus.screenAuto = false; screen?.stop(); screen = null
+  private fun stopScreen(say: Boolean, reason: String = "unspecified") {
+    main.removeCallbacks(screenAutoStop); screenAuto = false; Bus.screenAuto = false
+    val wasOn = Bus.screenOn || screen != null
+    screen?.stop(); screen = null
+    screenStartingUntil = 0L
     if (screenPowerLease) { Power.release(Power.Cap.SCREEN); screenPowerLease = false }
-    if (Bus.screenOn) {
-      Bus.screenOn = false; fg()
-      if (say) { Bus.add("system", "Done: Screen sharing stopped", true); tellModel("[System] Screen sharing stopped. Do not reply.") }
+    if (Bus.screenOn || wasOn) {
+      Bus.screenOn = false
+      lastScreenStopReason = reason
+      fg()
+      Bus.diag("screen", "Screen sharing stopped (reason=$reason).")
+      if (say) {
+        val msg = when (reason) {
+          "projection_stop" -> "Screen sharing stopped (MediaProjection ended). Re-enable screen sharing to continue."
+          "user_dock" -> "Screen sharing stopped because bubble was docked to edge."
+          "user_hide" -> "Screen sharing stopped because bubble was hidden."
+          "drag_close" -> "Screen sharing stopped because bubble was closed."
+          "secure_screen" -> "Screen sharing stopped due to secure/restricted screen."
+          "service_destroy" -> "Screen sharing stopped (service shutting down)."
+          else -> "Done: Screen sharing stopped"
+        }
+        Bus.add("system", msg, true)
+        tellModel("[System] Screen sharing stopped (reason=$reason). Do not reply.")
+      }
       val goal = lastTaskNote.trim()
-      if (running && isSaraActive && goal.isNotBlank() && TaskCompletion.classify(goal) == TaskCompletion.Mode.END_TO_END && !TaskControl.isStop(Bus.lastUser)) {
-        val msg = "Screen sharing/projection stopped during an active end-to-end task. I cannot verify UI steps now. Re-enable screen sharing, or I can continue via web_assist/search if possible. Goal: ${goal.take(120)}"
+      if (reason != "service_destroy" && running && isSaraActive && goal.isNotBlank() && TaskCompletion.classify(goal) == TaskCompletion.Mode.END_TO_END && !TaskControl.isStop(Bus.lastUser)) {
+        val msg = "Screen sharing/projection stopped during an active end-to-end task (reason=$reason). I cannot verify UI steps now. Re-enable screen sharing, or I can continue via web_assist/search if possible. Goal: ${goal.take(120)}"
         Bus.add("system", msg, true)
         try { tellModel("[System - act now, concise] $msg") } catch (_: Exception) {}
       }
