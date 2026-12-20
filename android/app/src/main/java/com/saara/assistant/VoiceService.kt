@@ -519,8 +519,25 @@ class VoiceService : Service() {
 
   fun endSession() { pauseSession(announce = false) }
 
+  private fun isTaskActiveForKeepAlive(): Boolean {
+    if (!running || !isSaraActive) return false
+    val goal = lastTaskNote.trim()
+    if (goal.isBlank()) return false
+    val now = System.currentTimeMillis()
+    val recentTool = now - lastToolCompletedAt < 90_000L
+    val status = Bus.status.lowercase(Locale.ROOT)
+    val busy = status.contains("executing") || status.contains("thinking") || status.contains("listening") || status.contains("starting")
+    val endToEnd = TaskCompletion.classify(goal) == TaskCompletion.Mode.END_TO_END
+    return (endToEnd && (recentTool || busy)) || recentTool
+  }
+
   private fun onSessionTimeout() {
     if (!running || !isSaraActive) return
+    if (isTaskActiveForKeepAlive()) {
+      Bus.diag("session", "Session timeout deferred: active task still running.")
+      resetSessionTimer()
+      return
+    }
     // Do not close/wipe session on timeout; keep context continuous and only pause listening.
     isSaraActive = false
     main.removeCallbacks(sessionTimer)
@@ -668,7 +685,7 @@ class VoiceService : Service() {
     if (Power.allowsByDefault(this, Power.Cap.WS)) return true
     if (Power.leased(Power.Cap.WS)) return true
     // LOW mode: keep WS only while actively handling a user session/task.
-    return isSaraActive || pendingCommand != null || pendingWakeNoPhrase
+    return isSaraActive || pendingCommand != null || pendingWakeNoPhrase || isTaskActiveForKeepAlive()
   }
 
   fun ensureWsForTask(reason: String = "task") {
@@ -680,7 +697,7 @@ class VoiceService : Service() {
   fun releaseWsIfIdle(reason: String = "idle") {
     if (!running || !Bus.assistantOn) return
     if (Power.allowsByDefault(this, Power.Cap.WS)) return
-    if (isSaraActive || pendingCommand != null || pendingWakeNoPhrase) return
+    if (isSaraActive || pendingCommand != null || pendingWakeNoPhrase || isTaskActiveForKeepAlive()) return
     Power.release(Power.Cap.WS)
     try { ws?.close(1000, "low_power_idle") } catch (_: Exception) {}
     ws = null; ready = false
@@ -1749,7 +1766,12 @@ class VoiceService : Service() {
   private fun startScreen(code: Int, data: Intent?, auto: Boolean) {
     if (!Bus.assistantOn || !Prefs.on(this, "f_share", true)) { Bus.add("system", "Screen sharing is disabled while Saara is off or Camera/screen sharing is off.", true); return }
     if (!Power.allows(this, Power.Cap.SCREEN)) { Power.acquire(Power.Cap.SCREEN, "screen_task"); screenPowerLease = true }
-    if (data == null || code == 0) { Bus.add("system", "Screen sharing was not allowed.", true); if (screenPowerLease) { Power.release(Power.Cap.SCREEN); screenPowerLease = false }; return }
+    if (data == null || code == 0) {
+      Bus.add("system", "Screen sharing permission was denied. I cannot continue screen-based steps. Tap Share/Allow screen sharing when prompted, or I can fallback to web_assist/search.", true)
+      Bus.diag("screen", "Screen sharing permission denied (reason=permission_denied).")
+      if (screenPowerLease) { Power.release(Power.Cap.SCREEN); screenPowerLease = false }
+      return
+    }
     cacheScreenPermission(code, data)
     if (Bus.screenOn && screen != null && System.currentTimeMillis() > screenStartingUntil) {
       main.removeCallbacks(screenAutoStop); screenAuto = auto; Bus.screenAuto = auto
@@ -1908,7 +1930,7 @@ class VoiceService : Service() {
     } else {
       "PERSONA MODE: NORMAL MODE (active). Keep Saara's standard helpful, clear, task-focused assistant tone and behavior. "
     }
-    val ins = "You are Saara, an elegant, proactive, warm FEMALE voice assistant (use feminine forms when speaking Hindi, e.g. 'main kar rahi hoon'). " + persona + "Be concise. " + langRule(this) + " " +
+    val ins = "You are Saara, an elegant, proactive, warm FEMALE voice assistant (use feminine forms when speaking Hindi, e.g. 'main kar rahi hoon'). " + persona + "Be concise, energetic, confident, and fast. Never stall passively or sound hesitant. " + langRule(this) + " " +
       "Current local time: $now. " +
       "SESSION CONTINUITY: recent chat/session/task state may be provided from local memory. Use it to continue the same topic or pending task seamlessly after reconnect, network drop, session timeout, or restart. Do not ask the user to repeat what is already in recent context unless critical details are missing. If last step had an error (503/disconnect/timeout), briefly acknowledge and resume from the pending step. " +
       "PRE-TASK MEMORY CHECK: before executing tasks, check relevant stored memory/rules and current app/device context. Keep facts brief, categorized, and relevant to active context. For direct person actions (call, message, lookup), ALWAYS use device_control read_contacts/read_sms/read_call_log or direct device actions instead of relying only on cached memory. " +
@@ -2080,7 +2102,7 @@ class VoiceService : Service() {
                 try { maybeNudgeUserInput(name, args, rr, pendingVoice) } catch (_: Exception) {}
                 noteSession(status = "task_error", activeGoal = lastTaskNote, lastStep = "$name: ${rr.take(120)}", pending = "ask user or try different approach after $name failure", lastError = rr.take(200))
                 out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, rr))))
-                lastToolName = name; lastToolResult = rr; batchHadError = batchHadError || !alreadyBlocked; batchNeedsUser = batchNeedsUser || rr.contains("CONFIRMATION REQUIRED") || rr.contains("ACTION_BLOCKED_SENSITIVE") || rr.contains("needs_user", true)
+                lastToolName = name; lastToolResult = rr; batchHadError = batchHadError || !alreadyBlocked; batchNeedsUser = batchNeedsUser || rr.contains("CONFIRMATION REQUIRED") || rr.contains("ACTION_BLOCKED_SENSITIVE") || rr.contains("needs_user", true) || rr.contains("captcha", true) || rr.contains("otp", true) || rr.contains("login required", true) || rr.contains("FLAG_SECURE", true)
               } else {
                 synchronized(toolFailCounts) { toolFailCounts.remove(sig) }
                 val hardFail = r.startsWith("error") || r.startsWith("timeout") || r.contains("timed out", true) || r.contains("permission missing", true)
@@ -2095,7 +2117,7 @@ class VoiceService : Service() {
                 try { maybeNudgeUserInput(name, args, rr, pendingVoice) } catch (_: Exception) {}
                 noteSession(status = if (hardFail) "task_error" else "executing", activeGoal = lastTaskNote, lastStep = "$name: ${rr.take(120)}", pending = if (hardFail) "retry or adapt after $name failure" else "continue task after $name", lastError = if (hardFail) rr.take(200) else "")
                 out.put(JSONObject().put("id", c.optString("id")).put("name", name).put("response", JSONObject().put("result", Tools.modelResult(name, rr))))
-                lastToolName = name; lastToolResult = rr; batchHadError = batchHadError || hardFail; batchNeedsUser = batchNeedsUser || rr.contains("CONFIRMATION REQUIRED") || rr.contains("ACTION_BLOCKED_SENSITIVE")
+                lastToolName = name; lastToolResult = rr; batchHadError = batchHadError || hardFail; batchNeedsUser = batchNeedsUser || rr.contains("CONFIRMATION REQUIRED") || rr.contains("ACTION_BLOCKED_SENSITIVE") || rr.contains("captcha", true) || rr.contains("otp", true) || rr.contains("login required", true) || rr.contains("FLAG_SECURE", true)
               }
             } catch (e: Exception) {
               Bus.diag("tool", "guard error: ${e.message}")
@@ -2114,9 +2136,9 @@ class VoiceService : Service() {
             lastToolCompletedAt = System.currentTimeMillis()
             main.removeCallbacks(endToEndWatchdog)
             val goal = lastTaskNote.trim()
-            if (goal.isNotBlank() && !batchNeedsUser && pendingVoice.isEmpty() && isSaraActive && !TaskControl.isStop(Bus.lastUser)) {
+            if (goal.isNotBlank() && pendingVoice.isEmpty() && isSaraActive && !TaskControl.isStop(Bus.lastUser)) {
               val eval = DualBrainCoordinator.evaluateCompletion(goal, lastToolName, lastToolResult, batchHadError, batchNeedsUser)
-              if (eval.mode == TaskCompletion.Mode.END_TO_END && eval.status == TaskCompletion.Status.CONTINUE) {
+              if (eval.mode == TaskCompletion.Mode.END_TO_END && eval.status == TaskCompletion.Status.CONTINUE && !batchNeedsUser) {
                 if (DualBrainCoordinator.canContinue(goal)) {
                   DualBrainCoordinator.noteContinuation()
                   val left = (4 - DualBrainCoordinator.continuationCount()).coerceAtLeast(0)
@@ -2132,6 +2154,10 @@ class VoiceService : Service() {
                 }
               } else if (eval.status == TaskCompletion.Status.BLOCKED && eval.mode == TaskCompletion.Mode.END_TO_END) {
                 val msg = "I couldn't fully complete this end-to-end task. Blocker: ${eval.reason.take(180)}. Partial result: ${lastToolResult.take(180)}"
+                Bus.add("system", msg, true)
+                try { tellModel("[System - speak to user now, concise] $msg") } catch (_: Exception) {}
+              } else if (eval.status == TaskCompletion.Status.NEEDS_USER && eval.mode == TaskCompletion.Mode.END_TO_END) {
+                val msg = "I need your input to continue (end-to-end). Blocker: ${eval.reason.take(160)}. Done so far: ${lastToolResult.take(160)}. Please complete the required step, then tell me to continue."
                 Bus.add("system", msg, true)
                 try { tellModel("[System - speak to user now, concise] $msg") } catch (_: Exception) {}
               } else if (eval.mode == TaskCompletion.Mode.END_TO_END && eval.status == TaskCompletion.Status.DONE) {

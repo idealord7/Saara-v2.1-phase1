@@ -48,8 +48,17 @@ object TaskCompletion {
     val mode = classify(goal)
     val r = result.trim()
     val rl = r.lowercase(Locale.ROOT)
-    if (userBlocked || rl.contains("confirmation required") || rl.contains("action_blocked_sensitive") || rl.contains("needs user")) {
-      return Eval(mode, Status.NEEDS_USER, "explicit confirmation/user input required")
+    if (userBlocked || rl.contains("confirmation required") || rl.contains("action_blocked_sensitive") || rl.contains("needs user")
+      || rl.contains("captcha") || rl.contains("otp") || rl.contains("one time password") || rl.contains("login required") || rl.contains("sign in required")
+      || rl.contains("flag_secure") || rl.contains("secure/restricted")) {
+      val reason = when {
+        rl.contains("captcha") -> "CAPTCHA requires user action"
+        rl.contains("otp") || rl.contains("one time password") -> "OTP requires user action"
+        rl.contains("login required") || rl.contains("sign in required") -> "Login requires user action"
+        rl.contains("flag_secure") || rl.contains("secure/restricted") -> "Secure/FLAG_SECURE screen requires manual user control"
+        else -> "explicit confirmation/user input required"
+      }
+      return Eval(mode, Status.NEEDS_USER, reason)
     }
     val quotaOrTimeout = rl.contains("429") || rl.contains("quota") || rl.contains("timed out") || rl.contains("timeout") || rl.contains("rate limit")
     if ((hadError || quotaOrTimeout) && BLOCKED_HINTS.any { rl.contains(it) }) {

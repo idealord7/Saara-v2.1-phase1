@@ -48,4 +48,12 @@ class TaskCompletionTest {
     val blocked = TaskCompletion.evaluate("find best repos", "web_assist", "timeout: 429 quota exceeded", hadError = true, userBlocked = false)
     assertEquals(TaskCompletion.Status.BLOCKED, blocked.status)
   }
+
+  @Test
+  fun captchaOrOtp_reportsNeedsUser_notSilent() {
+    val captcha = TaskCompletion.evaluate("check WBSEDCL bills for given consumer IDs 1234567890", "ui_action", "CAPTCHA visible on screen", hadError = false, userBlocked = false)
+    assertEquals(TaskCompletion.Status.NEEDS_USER, captcha.status)
+    val otp = TaskCompletion.evaluate("check WBSEDCL bills for given consumer IDs 1234567890", "ui_action", "OTP required", hadError = false, userBlocked = false)
+    assertEquals(TaskCompletion.Status.NEEDS_USER, otp.status)
+  }
 }
