@@ -1526,6 +1526,9 @@ ${ref.take(12000)}"""
         rowScr.addView(btn("Summarize screen", SURF2) { if (Bus.running) startActivity(Intent(this, ScreenAskActivity::class.java).putExtra("mode","capture").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) else toast("Start Saara first") }, LinearLayout.LayoutParams(0,-2,1f).apply { rightMargin = dp(8) })
         rowScr.addView(btn("OCR / Autofill extract", SURF2) { if (Bus.running) startActivity(Intent(this, ScreenAskActivity::class.java).putExtra("mode","ocr").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) else toast("Start Saara first") }, LinearLayout.LayoutParams(0,-2,1f))
         scr.addView(rowScr)
+        val swMarkers = toggle(this, "Show numbered hit-map markers (overlay)", "f_marker_overlay", false)
+        scr.addView(swMarkers)
+        swMarkers.setOnCheckedChangeListener { _, on -> Prefs.set(this, "f_marker_overlay", on) }
       }
     ))
 

@@ -18,10 +18,14 @@ import kotlin.math.abs
 /** Visual grounding + touch automation. Every action returns the new screen so the AI can keep going without asking the user. */
 class SaaraAccessibility : AccessibilityService() {
   companion object { @Volatile var instance: SaaraAccessibility? = null }
+  @Volatile private var markerOverlay: MarkerOverlay? = null
   override fun onServiceConnected() { instance = this }
   override fun onAccessibilityEvent(e: AccessibilityEvent?) { try { BehaviorRecorder.onAccessibilityEvent(e) } catch (_: Exception) {} }
   override fun onInterrupt() {}
-  override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; return super.onUnbind(intent) }
+  override fun onUnbind(intent: android.content.Intent?): Boolean {
+    try { android.os.Handler(android.os.Looper.getMainLooper()).post { try { markerOverlay?.hide() } catch (_: Exception) {}; markerOverlay = null } } catch (_: Exception) {}
+    instance = null; return super.onUnbind(intent)
+  }
 
   private fun sleep(ms: Long) { try { Thread.sleep(ms) } catch (_: InterruptedException) {} }
   private fun sw(): Int = resources.displayMetrics.widthPixels
@@ -92,6 +96,9 @@ class SaaraAccessibility : AccessibilityService() {
     when (op) {
       "dump_ui" -> return dump(12000)
       "dump_small" -> return dump(3000)
+      "hit_map" -> return hitMapJson(m.optInt("limit", 250).coerceIn(20, 500), m.optJSONArray("ocr_targets"), m.optJSONArray("vision_targets"))
+      "markers_show" -> { Prefs.plain(this).edit().putBoolean("f_marker_overlay", true).apply(); return hitMapJson(120, m.optJSONArray("ocr_targets"), m.optJSONArray("vision_targets")) }
+      "markers_hide" -> { Prefs.plain(this).edit().putBoolean("f_marker_overlay", false).apply(); android.os.Handler(android.os.Looper.getMainLooper()).post { try { markerOverlay?.hide() } catch (_: Exception) {} }; return "markers hidden" }
       "list_fields" -> return listFieldsResult()
       "find_text" -> {
         val t = m.optString("text").trim()
@@ -134,6 +141,9 @@ class SaaraAccessibility : AccessibilityService() {
         val interval = m.optLong("interval_ms", 55).coerceIn(15, 2000)
         val hold = m.optLong("hold_ms", 55).coerceIn(20, 5000)
         val x = m.optDouble("x").toFloat(); val y = m.optDouble("y").toFloat()
+        if (x < 0 || y < 0 || x > sw() || y > sh()) return "error: x,y offscreen (${x.toInt()},${y.toInt()}) screen=${sw()}x${sh()}"
+        val overlay = pointBlockedByOverlay(x,y)
+        if (overlay != null && !m.optBoolean("force", false)) return "ACTION_BLOCKED: target ($x,$y) is under $overlay safe-zone. Move target or use force=true."
         repeat(count) { i -> tapXY(x, y, hold); if (i < count - 1) sleep(interval) }
         return settled("tapped xy ($count)")
       }
@@ -345,6 +355,137 @@ class SaaraAccessibility : AccessibilityService() {
     return "$msg. state_changed=$changed sig=$after. Screen now: " + dump(3000)
   }
 
+  // ---------- hit-map / safe-zone ----------
+  private data class HitTarget(
+    val i: Int, val text: String, val id: String, val desc: String, val b: Rect,
+    val clickable: Boolean, val editable: Boolean, val parentClickable: Boolean,
+    val source: String, val visible: Boolean, val offscreen: Boolean, val occluded: Boolean,
+    val safeZone: Boolean
+  )
+
+  private fun statusBarH(): Int = (24 * resources.displayMetrics.density).toInt()
+  private fun navBarH(): Int = (48 * resources.displayMetrics.density).toInt()
+  private fun isInSafeZone(x: Float, y: Float): Boolean {
+    val w = sw().toFloat(); val h = sh().toFloat()
+    if (x < 2 || y < 2 || x > w - 2 || y > h - 2) return false
+    // avoid status/nav edges; keyboard often occupies lower area but we can't know exactly; keep small margin
+    if (y < statusBarH() * 0.5f) return false
+    if (y > h - (navBarH() * 0.25f)) return false
+    return true
+  }
+  private fun isSafeTap(x: Float, y: Float, reasonOut: (String) -> Unit = {}): Boolean {
+    val w = sw().toFloat(); val h = sh().toFloat()
+    if (x < 0 || y < 0 || x > w || y > h) { reasonOut("offscreen"); return false }
+    if (!isInSafeZone(x, y)) { reasonOut("edge/system bar safe-zone"); return false }
+    return true
+  }
+
+  private fun occludes(a: Rect, b: Rect): Boolean {
+    if (Rect.intersects(a,b)) {
+      val inter = Rect(a); inter.intersect(b)
+      val areaI = inter.width() * inter.height()
+      val areaB = b.width() * b.height().coerceAtLeast(1)
+      return areaI > areaB * 0.6 && a != b
+    }
+    return false
+  }
+
+  private fun buildHitTargets(limit: Int = 400): List<HitTarget> {
+    val out = ArrayList<HitTarget>()
+    val nodes = ArrayList<Pair<AccessibilityNodeInfo,String>>()
+    fun walk(n: AccessibilityNodeInfo, src: String) {
+      if (!n.isVisibleToUser) return
+      nodes.add(n to src)
+      for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, src) }
+    }
+    val roots = allRoots()
+    roots.forEachIndexed { idx, r -> walk(r, if (idx == 0) "accessibility" else "accessibility_window") }
+    // collect candidates
+    data class Raw(val node: AccessibilityNodeInfo, val src: String, val b: Rect, val text: String, val id: String, val desc: String)
+    val raws = ArrayList<Raw>()
+    for ((n, src) in nodes) {
+      val t = n.text?.toString()?.trim().orEmpty()
+      val d = n.contentDescription?.toString()?.trim().orEmpty()
+      val id = n.viewIdResourceName?.substringAfter('/') ?: ""
+      val b = bounds(n)
+      val meaningful = t.isNotBlank() || d.isNotBlank() || n.isClickable || n.isEditable
+      if (!meaningful) continue
+      if (b.width() <= 0 || b.height() <= 0) continue
+      raws.add(Raw(n, src, b, t.take(80), id, d.take(80)))
+      if (raws.size >= limit) break
+    }
+    // later nodes in traversal are often on top; mark occlusion conservatively
+    for (i in raws.indices) {
+      val r = raws[i]
+      val offscreen = r.b.left < -10 || r.b.top < -10 || r.b.right > sw()+10 || r.b.bottom > sh()+10
+      var occluded = false
+      for (j in i + 1 until raws.size) {
+        if (occludes(raws[j].b, r.b)) { occluded = true; break }
+      }
+      val clickableParent = clickableAncestor(r.node) != null
+      val cx = r.b.exactCenterX(); val cy = r.b.exactCenterY()
+      val safe = isInSafeZone(cx, cy)
+      out.add(HitTarget(i, r.text, r.id, r.desc, r.b, r.node.isClickable, r.node.isEditable, clickableParent, r.src, r.node.isVisibleToUser, offscreen, occluded, safe))
+    }
+    return out
+  }
+
+  private fun hitMapJson(limit: Int = 250, ocr: JSONArray? = null, vision: JSONArray? = null): String {
+    val targets = buildHitTargets(limit)
+    val a = JSONArray()
+    targets.forEach { t ->
+      val b = t.b
+      a.put(JSONObject()
+        .put("i", t.i).put("src", t.source)
+        .put("t", t.text).put("id", t.id).put("desc", t.desc)
+        .put("b", "${b.left},${b.top},${b.right},${b.bottom}")
+        .put("cx", b.centerX()).put("cy", b.centerY())
+        .put("clickable", t.clickable).put("editable", t.editable).put("parentClickable", t.parentClickable)
+        .put("visible", t.visible).put("offscreen", t.offscreen).put("occluded", t.occluded).put("safeZone", t.safeZone))
+    }
+    // Merge OCR/Vision candidates when provided (unified hit-map engine input).
+    fun mergeExtra(arr: JSONArray?, src: String) {
+      if (arr == null) return
+      for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        val bStr = o.optString("b", "")
+        val parts = bStr.split(",")
+        val b = if (parts.size == 4) Rect(parts[0].trim().toIntOrNull()?:0, parts[1].trim().toIntOrNull()?:0, parts[2].trim().toIntOrNull()?:0, parts[3].trim().toIntOrNull()?:0) else null
+        val cx = o.optInt("cx", b?.centerX() ?: -1)
+        val cy = o.optInt("cy", b?.centerY() ?: -1)
+        val off = b?.let { it.right < 0 || it.bottom < 0 || it.left > sw() || it.top > sh() } ?: false
+        val safe = isInSafeZone(cx.toFloat(), cy.toFloat())
+        a.put(JSONObject()
+          .put("i", a.length()).put("src", src)
+          .put("t", o.optString("t", o.optString("text","")))
+          .put("id", o.optString("id","")).put("desc", o.optString("desc", o.optString("label","")))
+          .put("b", bStr).put("cx", cx).put("cy", cy)
+          .put("clickable", o.optBoolean("clickable", true)).put("editable", o.optBoolean("editable", false))
+          .put("parentClickable", o.optBoolean("parentClickable", false))
+          .put("visible", true).put("offscreen", off).put("occluded", false).put("safeZone", safe)
+          .put("score", o.optDouble("score", 0.0)))
+      }
+    }
+    mergeExtra(ocr, "ocr")
+    mergeExtra(vision, "vision")
+    try {
+      if (Prefs.on(this, "f_marker_overlay", false)) {
+        val markers = ArrayList<MarkerOverlay.Marker>()
+        for (i in 0 until a.length()) {
+          val o = a.optJSONObject(i) ?: continue
+          if (o.optBoolean("offscreen", false) || !o.optBoolean("safeZone", true)) continue
+          val parts = o.optString("b").split(",")
+          if (parts.size == 4) markers.add(MarkerOverlay.Marker(o.optInt("i"), parts[0].trim().toIntOrNull()?:0, parts[1].trim().toIntOrNull()?:0, parts[2].trim().toIntOrNull()?:0, parts[3].trim().toIntOrNull()?:0))
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+          try { (markerOverlay ?: MarkerOverlay(this).also { markerOverlay = it }).show(markers) } catch (_: Exception) {}
+        }
+      }
+    } catch (_: Exception) {}
+    val pkg = try { root()?.packageName?.toString().orEmpty() } catch (_: Exception) { "" }
+    return "app=$pkg screen=${sw()}x${sh()} targets=${targets.size} merged_total=${a.length()} " + a.toString().take(12000)
+  }
+
   // ---------- reading the screen ----------
   private fun root(): AccessibilityNodeInfo? {
     repeat(6) { rootInActiveWindow?.let { return it }; sleep(100) }
@@ -382,6 +523,19 @@ class SaaraAccessibility : AccessibilityService() {
       for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it) }
     }
     walk(r)
+    try {
+      if (Prefs.on(this, "f_marker_overlay", false)) {
+        val markers = MarkerOverlay.fromDumpJson(a)
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+          try {
+            val mo = (markerOverlay ?: MarkerOverlay(this).also { markerOverlay = it })
+            mo.show(markers)
+          } catch (_: Exception) {}
+        }
+      } else {
+        android.os.Handler(android.os.Looper.getMainLooper()).post { try { markerOverlay?.hide() } catch (_: Exception) {} }
+      }
+    } catch (_: Exception) {}
     return "app=${r.packageName} screen=${sw()}x${sh()} " + a.toString().take(limit)
   }
 
@@ -810,8 +964,24 @@ class SaaraAccessibility : AccessibilityService() {
   }
   private fun clampX(x: Float) = x.coerceIn(2f, (sw() - 2).coerceAtLeast(2).toFloat())
   private fun clampY(y: Float) = y.coerceIn(2f, (sh() - 2).coerceAtLeast(2).toFloat())
+  private fun pointBlockedByOverlay(cx: Float, cy: Float): String? {
+    return try {
+      if (!Prefs.on(this, "f_bubble", true)) return null
+      val sp = Prefs.plain(this)
+      val d = resources.displayMetrics.density
+      val size = (56 * d).toInt()
+      val bx = sp.getInt("bubble_x", sw() - size)
+      val by = sp.getInt("bubble_y", (sh() * 0.35f).toInt())
+      val r = Rect(bx - 8, by - 8, bx + size + 8, by + size + 8)
+      if (r.contains(cx.toInt(), cy.toInt())) "bubble_overlay" else null
+    } catch (_: Exception) { null }
+  }
+
   private fun tapXY(x: Float, y: Float, holdMs: Long = 60): Boolean {
     val cx = clampX(x); val cy = clampY(y)
+    if (!isInSafeZone(cx, cy)) {
+      // still allow clamped taps; edge/system bars are risky but sometimes needed
+    }
     val ok = gesture(cx, cy, cx + 1f, cy + 1f, holdMs.coerceIn(30, 5000))
     sleep(30)
     return ok

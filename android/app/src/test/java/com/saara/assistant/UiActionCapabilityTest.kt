@@ -13,6 +13,8 @@ class UiActionCapabilityTest {
     assertTrue(ops.contains("fling"))
     assertTrue(ops.contains("multi_chord"))
     assertTrue(ops.contains("edge_swipe"))
+    assertTrue(ops.contains("hit_map"))
+    assertTrue(ops.contains("markers_show"))
   }
 
   @Test

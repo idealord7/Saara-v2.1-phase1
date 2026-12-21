@@ -6,6 +6,9 @@ object UiActionCapability {
   val actions: List<ActionSpec> = listOf(
     ActionSpec("dump_ui","inspect","Dump visible UI tree with numbered targets and bounds"),
     ActionSpec("dump_small","inspect","Small UI dump"),
+    ActionSpec("hit_map","inspect","Unified hit-map with bounds/occlusion/offscreen/safe-zone"),
+    ActionSpec("markers_show","inspect","Show live numbered overlay markers"),
+    ActionSpec("markers_hide","inspect","Hide live numbered overlay markers"),
     ActionSpec("list_fields","inspect","List editable fields with labels/hints/bounds"),
     ActionSpec("find_text","inspect","Find text on screen with scroll-to-find"),
     ActionSpec("dismiss_popup","recovery","Dismiss common popup/banner dialogs"),
