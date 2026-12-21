@@ -75,7 +75,7 @@ class MainActivity : AppCompatActivity() {
   private var settingsSearchQuery = ""
   private var settingsCategory = "All"
   private var wakePhrasesCollapsed = true
-  private val settingsCategoryOrder = listOf("All", "Persona & Companion", "Voice & Wake", "AI & Models", "Auto-Reply & Rules", "Screen & Overlay", "Memory & System")
+  private val settingsCategoryOrder = listOf("All", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion")
   private val settingsCategoryChips = LinkedHashMap<String, TextView>()
   private val shown = HashMap<Long, TextView>()
   private var lastId = 0L
@@ -1313,133 +1313,137 @@ ${ref.take(12000)}"""
 
     // ---- AI & MODELS ----
     addCategory("AI & Models", "AI & Models", "Gemini connection, model selection, fallback, and retry behavior.", listOf(
-      arrayOf("model auto fallback live primary fast lite task smart vision complex retry delay 503 429 timeout detect supported models save", "model", "fallback", "retry", "503", "gemini model") to { r ->
+      arrayOf("gemini api key brain model voice fallback retry offline 503 429 timeout detect supported models save", "api", "key", "gemini", "model", "brain", "voice", "retry") to { r ->
         val mc = card(r)
-        mc.addView(tv("Model & Auto-Fallback", 16f, bold = true))
-        mc.addView(tv("Automatic model switching on 503/busy/rate-limit and task-aware model selection.", 12f, SUB))
-        val autoSw = Switch(this); autoSw.text = "Auto-switch model on error / busy (503, 429, timeout)"; autoSw.isChecked = Prefs.on(this, "f_auto_model_fallback", true)
-        autoSw.setOnCheckedChangeListener { _, v -> Prefs.plain(this).edit().putBoolean("f_auto_model_fallback", v).apply(); toast(if (v) "Auto model fallback ON" else "Auto model fallback OFF") }
-        mc.addView(autoSw)
-        val smartSw = Switch(this); smartSw.text = "Smart task-based model selection"; smartSw.isChecked = Prefs.on(this, "f_smart_model", true)
-        smartSw.setOnCheckedChangeListener { _, v -> Prefs.plain(this).edit().putBoolean("f_smart_model", v).apply(); toast(if (v) "Smart model selection ON" else "Smart model selection OFF") }
-        mc.addView(smartSw)
-        val status = tv("Status: ${ModelRouter.lastStatus(this).ifBlank { "No model fallback event yet." }}", 12f, SUB); status.setPadding(0, dp(8), 0, dp(8)); mc.addView(status)
+        mc.addView(tv("AI / Model Setup", 16f, bold = true))
+        mc.addView(tv("Simple setup: API keys, model choice, and auto-fallback. Advanced options open in popup.", 12f, SUB))
+        val status = tv("Status: ${ModelRouter.lastStatus(this).ifBlank { "No model fallback event yet." }}", 11f, SUB); status.setPadding(0, dp(8), 0, dp(8)); mc.addView(status)
 
-        fun labeledEdit(label: String, hint: String, value: String): EditText {
-          mc.addView(tv(label, 12f, SUB))
-          val e = edit(hint); e.setText(value); mc.addView(e, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }); return e
+        fun showPopup(title: String, build: (LinearLayout) -> Unit) {
+          val sc = ScrollView(this)
+          val inner = LinearLayout(this); inner.orientation = LinearLayout.VERTICAL
+          inner.setPadding(dp(16), dp(12), dp(16), dp(8))
+          sc.addView(inner)
+          build(inner)
+          AlertDialog.Builder(this).setTitle(title).setView(sc).setPositiveButton("Close", null).show()
         }
-        val primary = labeledEdit("Live / Primary model", "e.g. gemini-3.1-flash-live-preview", ModelRouter.primaryModel(this))
-        val arModel = labeledEdit("Fast / Lite auto-reply model (task)", "e.g. gemini-3.5-flash-lite", Prefs.plain(this).getString("model_auto_reply", ModelRouter.DEFAULT_TEXT_FAST.first()) ?: "")
-        val visionModel = labeledEdit("Vision / screen analysis model (task)", "e.g. gemini-3.5-flash-lite", Prefs.plain(this).getString("model_vision", ModelRouter.DEFAULT_VISION.first()) ?: "")
-        val complexModel = labeledEdit("Task / Smart complex reasoning model", "e.g. gemini-3.8-flash", Prefs.plain(this).getString("model_complex", ModelRouter.DEFAULT_TEXT_CAPABLE.first()) ?: "")
-        mc.addView(tv("Fallback model order (one per line, used on 503/busy/error)", 12f, SUB))
-        val fb = edit("One model per line"); fb.minLines = 3; fb.setText(ModelRouter.fallbackModels(this).joinToString("\n")); mc.addView(fb)
 
-        fun seekInt(title:String, key:String, def:Int, min:Int, max:Int, suffix:String) {
-          val lbl = tv("", 12f, TXT)
-          fun paint() { lbl.text = "$title: ${Prefs.plain(this).getInt(key, def)}$suffix" }
-          paint(); mc.addView(lbl)
-          val sk = SeekBar(this); sk.max = max - min; sk.progress = (Prefs.plain(this).getInt(key, def) - min).coerceIn(0, max-min)
-          sk.setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) { if (fromUser) { Prefs.plain(this@MainActivity).edit().putInt(key, min + progress).apply(); paint() } }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-          })
-          mc.addView(sk)
-        }
-        seekInt("Retry count before fallback/fail", "model_retry_count", 2, 0, 5, "")
-        seekInt("Retry delay", "model_retry_delay_ms", 1200, 250, 10000, " ms")
+        mc.addView(btn("Gemini API & Brain Keys", ACC2) {
+          showPopup("Gemini API & Brain Keys") { c3 ->
+            c3.addView(tv("Brain A is the default Gemini key. Brain B is optional for peer review/failover.", 12f, SUB))
+            val savedA = ModelRouter.brainAKey(this).isNotBlank()
+            val savedB = ModelRouter.brainBKey(this).isNotBlank()
+            val keyA = edit(if (savedA) "Brain A key saved ✓ (type to replace)" else "Paste Brain A Gemini API key", true)
+            val keyB = edit(if (savedB) "Brain B key saved ✓ (type to replace)" else "Paste Brain B Gemini API key (optional)", true)
+            c3.addView(tv("Brain A Gemini API key (default)", 12f, SUB)); c3.addView(keyA)
+            c3.addView(tv("Brain B Gemini API key (peer/failover)", 12f, SUB)); c3.addView(keyB)
+            val brainStatus = tv("Brain A: ${if (savedA) "set" else "missing"} · Brain B: ${if (savedB) "set" else "not set"} · Last used: ${ModelRouter.lastBrainUsed(this)}", 11f, SUB)
+            c3.addView(brainStatus)
+            val model = edit("Live model"); model.setText(Prefs.plain(this).getString("model", "gemini-3.1-flash-live-preview"))
+            var voiceName = Prefs.plain(this).getString("voice_normal", Prefs.plain(this).getString("voice", "Aoede")) ?: "Aoede"
+            c3.addView(tv("Live / Primary model", 12f, SUB)); c3.addView(model)
+            val lp1 = LinearLayout.LayoutParams(-1, -2); lp1.topMargin = dp(8)
+            c3.addView(btn("Pick model from list", SURF2) {
+              val all = (MODELS + fetchedModels).distinct()
+              AlertDialog.Builder(this).setTitle("Live models").setItems(all.toTypedArray()) { _, w -> model.setText(all[w]) }.show()
+            }, lp1)
+            c3.addView(btn("Fetch live models for my key", SURF2) {
+              val k = keyA.text.toString().trim().ifBlank { ModelRouter.brainAKey(this) }
+              if (k.isBlank()) toast("Add Brain A API key first") else fetchModels(k) { list -> if (list.isEmpty()) toast("No live models found (or key invalid)") else { fetchedModels.clear(); fetchedModels.addAll(list); toast("${list.size} model(s) found. Tap 'Pick model from list'.") } }
+            }, lp1)
+            c3.addView(btn("Test Brain keys / status", SURF2) {
+              Thread {
+                val a = keyA.text.toString().trim().ifBlank { ModelRouter.brainAKey(this) }
+                val b = keyB.text.toString().trim().ifBlank { ModelRouter.brainBKey(this) }
+                val aOk = a.isNotBlank() && ModelRouter.fetchSupportedModelsForKey(a).isNotEmpty()
+                val bOk = b.isNotBlank() && ModelRouter.fetchSupportedModelsForKey(b).isNotEmpty()
+                val msg = "Brain A: ${if (a.isBlank()) "missing" else if (aOk) "OK" else "error/quota/invalid"} · Brain B: ${if (b.isBlank()) "not set" else if (bOk) "OK" else "error/quota/invalid"}"
+                runOnUiThread { brainStatus.text = msg; toast(msg) }
+              }.start()
+            }, lp1)
+            val voiceBtn = btn("Default/Normal voice: $voiceName  ▾", SURF2) {}
+            voiceBtn.setOnClickListener { AlertDialog.Builder(this).setTitle("Default / Normal Mode Voice").setItems(VOICES.toTypedArray()) { _, w -> voiceName = VOICES[w]; voiceBtn.text = "Default/Normal voice: $voiceName  ▾" }.show() }
+            c3.addView(voiceBtn, lp1)
+            c3.addView(btn("Save settings") {
+              Prefs.plain(this).edit().putString("model", model.text.toString().trim()).putString("voice", voiceName).putString("voice_normal", voiceName).apply()
+              val sec = Prefs.secure(this)
+              val ed = sec.edit()
+              if (keyA.text.isNotBlank()) { val v = keyA.text.toString().trim(); ed.putString("apiKey", v); ed.putString("brain_a_api_key", v) }
+              if (keyB.text.isNotBlank()) { ed.putString("brain_b_api_key", keyB.text.toString().trim()) }
+              ed.apply()
+              keyA.text.clear(); keyB.text.clear()
+              keyA.hint = "Brain A key saved ✓ (type to replace)"; keyB.hint = "Brain B key saved ✓ (type to replace)"
+              brainStatus.text = "Brain A: ${if (ModelRouter.brainAKey(this).isNotBlank()) "set" else "missing"} · Brain B: ${if (ModelRouter.brainBKey(this).isNotBlank()) "set" else "not set"} · Last used: ${ModelRouter.lastBrainUsed(this)}"
+              VoiceService.instance?.refreshVoiceConfig("settings_save")
+              toast("Saved. Brain failover/peer review uses these keys.")
+            }, lp1)
+            c3.addView(btn("Get free Gemini API key", SURF2) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/app/apikey"))) }, lp1)
+          }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
-        val rowBtns = LinearLayout(this); rowBtns.orientation = LinearLayout.HORIZONTAL
-        rowBtns.addView(btn("Save model settings", ACC2) {
-          val p = Prefs.plain(this).edit()
-          p.putString("model_primary", primary.text.toString().trim())
-          p.putString("model", primary.text.toString().trim().ifBlank { ModelRouter.primaryModel(this) })
-          p.putString("model_auto_reply", arModel.text.toString().trim())
-          p.putString("model_vision", visionModel.text.toString().trim())
-          p.putString("model_complex", complexModel.text.toString().trim())
-          p.apply()
-          ModelRouter.saveFallbackModels(this, fb.text.toString().split('\n', ','))
-          toast("Model settings saved. Restart Saara for live model changes.")
-          status.text = "Status: ${ModelRouter.lastStatus(this).ifBlank { "Saved." }}"
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
-        rowBtns.addView(btn("Detect supported models", SURF2) {
-          Thread {
-            val models = ModelRouter.fetchSupportedModels(this)
-            runOnUiThread {
-              if (models.isEmpty()) toast("No models detected (check API key/network)")
-              else {
-                ModelRouter.saveSupportedCache(this, models)
-                val cur = fb.text.toString().split('\n').map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
-                models.filter { it.contains("flash", true) || it.contains("pro", true) }.take(8).forEach { cur.add(it) }
-                fb.setText(cur.joinToString("\n"))
-                toast("Detected ${models.size} models; supported cache updated")
-              }
+        mc.addView(btn("Model Selection & Fallback", SURF2) {
+          showPopup("Model Selection & Fallback") { p ->
+            p.addView(tv("Automatic model switching on 503/busy/rate-limit and task-aware model selection.", 12f, SUB))
+            val autoSw = Switch(this); autoSw.text = "Auto-switch model on error / busy (503, 429, timeout)"; autoSw.isChecked = Prefs.on(this, "f_auto_model_fallback", true)
+            autoSw.setOnCheckedChangeListener { _, v -> Prefs.plain(this).edit().putBoolean("f_auto_model_fallback", v).apply(); toast(if (v) "Auto model fallback ON" else "Auto model fallback OFF") }
+            p.addView(autoSw)
+            val smartSw = Switch(this); smartSw.text = "Smart task-based model selection"; smartSw.isChecked = Prefs.on(this, "f_smart_model", true)
+            smartSw.setOnCheckedChangeListener { _, v -> Prefs.plain(this).edit().putBoolean("f_smart_model", v).apply(); toast(if (v) "Smart model selection ON" else "Smart model selection OFF") }
+            p.addView(smartSw)
+            val pStatus = tv("Status: ${ModelRouter.lastStatus(this).ifBlank { "No model fallback event yet." }}", 12f, SUB); pStatus.setPadding(0, dp(8), 0, dp(8)); p.addView(pStatus)
+            fun labeledEdit(label: String, hint: String, value: String): EditText { p.addView(tv(label, 12f, SUB)); val e = edit(hint); e.setText(value); p.addView(e, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }); return e }
+            val primary = labeledEdit("Live / Primary model", "e.g. gemini-3.1-flash-live-preview", ModelRouter.primaryModel(this))
+            val arModel = labeledEdit("Fast / Lite auto-reply model (task)", "e.g. gemini-3.5-flash-lite", Prefs.plain(this).getString("model_auto_reply", ModelRouter.DEFAULT_TEXT_FAST.first()) ?: "")
+            val visionModel = labeledEdit("Vision / screen analysis model (task)", "e.g. gemini-3.5-flash-lite", Prefs.plain(this).getString("model_vision", ModelRouter.DEFAULT_VISION.first()) ?: "")
+            val complexModel = labeledEdit("Task / Smart complex reasoning model", "e.g. gemini-3.8-flash", Prefs.plain(this).getString("model_complex", ModelRouter.DEFAULT_TEXT_CAPABLE.first()) ?: "")
+            p.addView(tv("Fallback model order (one per line, used on 503/busy/error)", 12f, SUB))
+            val fb = edit("One model per line"); fb.minLines = 3; fb.setText(ModelRouter.fallbackModels(this).joinToString("\n")); p.addView(fb)
+            fun seekInt(title:String, key:String, def:Int, min:Int, max:Int, suffix:String) {
+              val lbl = tv("", 12f, TXT); fun paint() { lbl.text = "$title: ${Prefs.plain(this).getInt(key, def)}$suffix" }; paint(); p.addView(lbl)
+              val sk = SeekBar(this); sk.max = max - min; sk.progress = (Prefs.plain(this).getInt(key, def) - min).coerceIn(0, max-min)
+              sk.setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener { override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) { if (fromUser) { Prefs.plain(this@MainActivity).edit().putInt(key, min + progress).apply(); paint() } }; override fun onStartTrackingTouch(seekBar: SeekBar?) {}; override fun onStopTrackingTouch(seekBar: SeekBar?) {} })
+              p.addView(sk)
             }
-          }.start()
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        mc.addView(rowBtns, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-      },
+            seekInt("Retry count before fallback/fail", "model_retry_count", 2, 0, 5, "")
+            seekInt("Retry delay", "model_retry_delay_ms", 1200, 250, 10000, " ms")
+            val rowBtns = LinearLayout(this); rowBtns.orientation = LinearLayout.HORIZONTAL
+            rowBtns.addView(btn("Save model settings", ACC2) {
+              val pe = Prefs.plain(this).edit()
+              pe.putString("model_primary", primary.text.toString().trim())
+              pe.putString("model", primary.text.toString().trim().ifBlank { ModelRouter.primaryModel(this) })
+              pe.putString("model_auto_reply", arModel.text.toString().trim())
+              pe.putString("model_vision", visionModel.text.toString().trim())
+              pe.putString("model_complex", complexModel.text.toString().trim())
+              pe.apply()
+              ModelRouter.saveFallbackModels(this, fb.text.toString().split('\n', ','))
+              toast("Model settings saved. Restart Saara for live model changes.")
+              pStatus.text = "Status: ${ModelRouter.lastStatus(this).ifBlank { "Saved." }}"; status.text = "Status: ${ModelRouter.lastStatus(this).ifBlank { "Saved." }}"
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+            rowBtns.addView(btn("Detect supported models", SURF2) {
+              Thread {
+                val models = ModelRouter.fetchSupportedModels(this)
+                runOnUiThread {
+                  if (models.isEmpty()) toast("No models detected (check API key/network)")
+                  else {
+                    ModelRouter.saveSupportedCache(this, models)
+                    val cur = fb.text.toString().split('\n').map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+                    models.filter { it.contains("flash", true) || it.contains("pro", true) }.take(8).forEach { cur.add(it) }
+                    fb.setText(cur.joinToString("\n"))
+                    toast("Detected ${models.size} models; supported cache updated")
+                  }
+                }
+              }.start()
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            p.addView(rowBtns, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+          }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-      arrayOf("gemini connection api key live model voice save settings fetch models pick model get free api key brain a brain b dual failover", "api", "key", "gemini", "connection", "voice", "brain") to { r ->
-        val c3 = card(r)
-        c3.addView(tv("Gemini connection (Dual Brain)", 16f, bold = true))
-        c3.addView(tv("Brain A is the default Gemini key. Brain B is an optional second key for peer review/failover.", 12f, SUB))
-        val savedA = ModelRouter.brainAKey(this).isNotBlank()
-        val savedB = ModelRouter.brainBKey(this).isNotBlank()
-        val keyA = edit(if (savedA) "Brain A key saved ✓ (type to replace)" else "Paste Brain A Gemini API key", true)
-        val keyB = edit(if (savedB) "Brain B key saved ✓ (type to replace)" else "Paste Brain B Gemini API key (optional)", true)
-        c3.addView(tv("Brain A Gemini API key (default)", 12f, SUB)); c3.addView(keyA)
-        c3.addView(tv("Brain B Gemini API key (peer/failover)", 12f, SUB)); c3.addView(keyB)
-        val brainStatus = tv("Brain A: ${if (savedA) "set" else "missing"} · Brain B: ${if (savedB) "set" else "not set"} · Last used: ${ModelRouter.lastBrainUsed(this)}", 11f, SUB)
-        c3.addView(brainStatus)
-        val model = edit("Live model"); model.setText(Prefs.plain(this).getString("model", "gemini-3.1-flash-live-preview"))
-        var voiceName = Prefs.plain(this).getString("voice_normal", Prefs.plain(this).getString("voice", "Aoede")) ?: "Aoede"
-        c3.addView(tv("Live / Primary model", 12f, SUB)); c3.addView(model)
-        val pick = btn("Pick model from list", SURF2) {
-          val all = (MODELS + fetchedModels).distinct()
-          AlertDialog.Builder(this).setTitle("Live models").setItems(all.toTypedArray()) { _, w -> model.setText(all[w]) }.show()
-        }
-        val fetch = btn("Fetch live models for my key", SURF2) {
-          val k = keyA.text.toString().trim().ifBlank { ModelRouter.brainAKey(this) }
-          if (k.isBlank()) toast("Add Brain A API key first") else fetchModels(k) { list -> if (list.isEmpty()) toast("No live models found (or key invalid)") else { fetchedModels.clear(); fetchedModels.addAll(list); toast("${list.size} model(s) found. Tap 'Pick model from list'.") } }
-        }
-        val lp1 = LinearLayout.LayoutParams(-1, -2); lp1.topMargin = dp(8)
-        c3.addView(pick, lp1); c3.addView(fetch, lp1)
-        val testBrains = btn("Test Brain keys / status", SURF2) {
-          Thread {
-            val a = keyA.text.toString().trim().ifBlank { ModelRouter.brainAKey(this) }
-            val b = keyB.text.toString().trim().ifBlank { ModelRouter.brainBKey(this) }
-            val aOk = a.isNotBlank() && ModelRouter.fetchSupportedModelsForKey(a).isNotEmpty()
-            val bOk = b.isNotBlank() && ModelRouter.fetchSupportedModelsForKey(b).isNotEmpty()
-            val msg = "Brain A: ${if (a.isBlank()) "missing" else if (aOk) "OK" else "error/quota/invalid"} · Brain B: ${if (b.isBlank()) "not set" else if (bOk) "OK" else "error/quota/invalid"}"
-            runOnUiThread { brainStatus.text = msg; toast(msg) }
-          }.start()
-        }
-        c3.addView(testBrains, lp1)
-        val voiceBtn = btn("Default/Normal voice: $voiceName  ▾", SURF2) {}
-        voiceBtn.setOnClickListener { AlertDialog.Builder(this).setTitle("Default / Normal Mode Voice").setItems(VOICES.toTypedArray()) { _, w -> voiceName = VOICES[w]; voiceBtn.text = "Default/Normal voice: $voiceName  ▾" }.show() }
-        c3.addView(voiceBtn, lp1)
-        val sb = btn("Save settings") {
-          Prefs.plain(this).edit().putString("model", model.text.toString().trim()).putString("voice", voiceName).putString("voice_normal", voiceName).apply()
-          val sec = Prefs.secure(this)
-          val ed = sec.edit()
-          if (keyA.text.isNotBlank()) { val v = keyA.text.toString().trim(); ed.putString("apiKey", v); ed.putString("brain_a_api_key", v) }
-          if (keyB.text.isNotBlank()) { ed.putString("brain_b_api_key", keyB.text.toString().trim()) }
-          ed.apply()
-          keyA.text.clear(); keyB.text.clear()
-          keyA.hint = "Brain A key saved ✓ (type to replace)"; keyB.hint = "Brain B key saved ✓ (type to replace)"
-          brainStatus.text = "Brain A: ${if (ModelRouter.brainAKey(this).isNotBlank()) "set" else "missing"} · Brain B: ${if (ModelRouter.brainBKey(this).isNotBlank()) "set" else "not set"} · Last used: ${ModelRouter.lastBrainUsed(this)}"
-          VoiceService.instance?.refreshVoiceConfig("settings_save")
-          toast("Saved. Brain failover/peer review uses these keys.")
-        }
-        c3.addView(sb, lp1)
-        c3.addView(btn("Get free Gemini API key", SURF2) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/app/apikey"))) }, lp1)
-      },
-
-      arrayOf("offline 503 fallback retry network backoff queue pending tasks", "offline", "503", "retry", "network") to { r ->
-        feature(r, "Offline/503 fallback retry", "Auto-retry transient network/503 errors with backoff and queue pending tasks.", "f_offline_retry", true, { true }, "", {})
+        val offRow = LinearLayout(this); offRow.gravity = Gravity.CENTER_VERTICAL; offRow.setPadding(0, dp(10), 0, 0)
+        offRow.addView(tv("Offline/503 fallback retry", 14f, TXT), LinearLayout.LayoutParams(0, -2, 1f))
+        val offSw = Switch(this); offSw.isChecked = Prefs.on(this, "f_offline_retry", true)
+        offSw.setOnCheckedChangeListener { _, v -> Prefs.plain(this).edit().putBoolean("f_offline_retry", v).apply() }
+        offRow.addView(offSw); mc.addView(offRow)
+        mc.addView(tv("Auto-retry transient network/503 errors with backoff.", 11f, SUB))
       }
     ))
 
@@ -1485,8 +1489,8 @@ ${ref.take(12000)}"""
       }
     ))
 
-    // ---- SCREEN & OVERLAY ----
-    addCategory("Screen & Overlay", "Screen & Overlay", "Screen automation, sharing, overlay, clipboard, and OCR actions.", listOf(
+    // ---- SCREEN & AUTOMATION ----
+    addCategory("Screen & Automation", "Screen & Automation", "Screen control, sharing, overlay, clipboard, and OCR actions.", listOf(
       arrayOf("payment sensitive app assistance upi bank otp pin permission confirmation privacy", "payment", "sensitive", "upi", "permission") to { r ->
         feature(r, "Allow Payment & Sensitive App Assistance", "Default OFF. When ON, Saara can assist in payment/sensitive apps only after explicit per-action confirmation. PIN/OTP/password/biometric entry is never automated.", "f_allow_payment_sensitive", false, { true }, "", {}) { c ->
           c.addView(tv("Safety: requires opt-in + explicit Approve/Cancel for each sensitive action. No silent auto-approve on timeout/quota/fallback. Secure/FLAG_SECURE screens pause for manual control.", 11f, SUB))
@@ -1525,8 +1529,8 @@ ${ref.take(12000)}"""
       }
     ))
 
-    // ---- MEMORY & SYSTEM ----
-    addCategory("Memory & System", "Memory & System", "Permissions, memory, cloud sync, and chat/session data.", listOf(
+    // ---- PERMISSIONS / MEMORY & DATA ----
+    addCategory("Permissions & Access", "Permissions & Access", "All required permissions and system access in one place.", listOf(
       arrayOf("permissions system readiness notification listener accessibility overlay battery optimization phone sms contacts call log", "permission", "ready", "battery", "accessibility", "overlay") to { r ->
         val ready = card(r)
         fun statusRow(label: String, ok: Boolean, actionLabel: String, action: () -> Unit): View {
@@ -1560,8 +1564,10 @@ ${ref.take(12000)}"""
             }
           } catch (_: Exception) {}
         }
-      },
+      }
+    ))
 
+    addCategory("Memory & Data", "Memory & Data", "Memory, cloud sync, chat history, and session continuity.", listOf(
       arrayOf("memory pruning retention ledger open memory inspector fact prune days ledger rows cloud sync firebase firestore", "memory", "prune", "ledger", "cloud", "sync", "inspector") to { r ->
         feature(r, "Memory pruning (3D+ low-use)", "Auto-prune old unused, unpinned facts.", "f_mem_prune", true, { true }, "", {})
         val memCard = card(r)
