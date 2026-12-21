@@ -72,7 +72,7 @@ class SaaraAccessibility : AccessibilityService() {
         if (t.isBlank()) return "error: text is required"
         if (tapTextSmart(t)) return settled("tapped '$t'")
         // Self-heal: scroll and retry once before giving up.
-        scroll(true); sleep(120)
+        scrollNode(true); sleep(120)
         return if (tapTextSmart(t)) settled("tapped '$t' (after scroll self-heal)")
         else "not found: '$t' after retries+self-heal. Call dump_ui or list_fields, try a shorter label, scroll_up/down, or use tap_xy with bounds."
       }
@@ -80,7 +80,7 @@ class SaaraAccessibility : AccessibilityService() {
         val id = m.optString("id").trim()
         if (id.isBlank()) return "error: id is required"
         if (tapIdSmart(id)) return settled("tapped id '$id'")
-        scroll(true); sleep(120)
+        scrollNode(true); sleep(120)
         return if (tapIdSmart(id)) settled("tapped id '$id' (after scroll self-heal)")
         else "not found: id '$id' after retries+self-heal. Call dump_ui or list_fields and use the short id shown there."
       }
