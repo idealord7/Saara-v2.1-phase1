@@ -893,21 +893,26 @@ class VoiceService : Service() {
   fun sendText(t: String) { ensureWsForTask("text"); startSession(); processUtterance(t) }
 
   fun resumeLastTaskFromUi() {
+    val run = try { TaskRunStore.get(this) } catch (_: Exception) { null }
     val st = try { Db.get(this).sessionState() } catch (_: Exception) { null }
+    val prompt = run?.let { TaskRunStore.resumePrompt(this) }
     val goal = when {
+      !prompt.isNullOrBlank() -> run?.goal.orEmpty()
       lastTaskNote.isNotBlank() -> lastTaskNote
       st != null && st.activeGoal.isNotBlank() -> st.activeGoal
       st != null && st.pending.isNotBlank() -> st.pending
       else -> ""
     }.trim()
-    if (goal.isBlank()) {
+    if (goal.isBlank() && prompt.isNullOrBlank()) {
       Bus.add("system", "No recent task to resume.", true)
       Bus.setStatus("No task to resume")
       return
     }
-    Bus.add("system", "Resuming last task: ${goal.take(120)}", true)
+    val msg = prompt ?: "Resume the last unfinished task. Continue from where you stopped. Task: $goal"
+    Bus.add("system", "Resuming task: ${goal.take(120)}${if ((run?.step ?: 0) > 0) " (step ${run?.step})" else ""}", true)
     Bus.setStatus("Working")
-    sendText("Resume the last unfinished task. Continue from where you stopped. Task: $goal")
+    TaskRunStore.update(this, status = "active", blocker = "")
+    sendText(msg)
   }
 
   fun runScheduled(text: String): Boolean {
@@ -1304,6 +1309,7 @@ class VoiceService : Service() {
       resetToolFailureGuard()
       main.removeCallbacks(endToEndWatchdog)
       noteSession(status = "stopped_task", lastStep = "user requested stop", pending = lastTaskNote.ifBlank { "" }, lastError = "")
+      TaskRunStore.update(this, status = "stopped", lastStep = "user requested stop", blocker = "")
       Bus.add("system", "Done: Stopped current task", true)
       resetSessionTimer(); return
     }
@@ -1328,6 +1334,7 @@ class VoiceService : Service() {
       main.postDelayed(endToEndWatchdog, 20_000L)
     }
     noteSession(status = "active_goal", activeGoal = cleaned.take(300), lastStep = "received user request", pending = "understand and execute request", lastError = "")
+    TaskRunStore.save(this, TaskRunStore.State(goal = cleaned.take(300), status = "active", step = 0, lastStep = "received user request", updatedTs = System.currentTimeMillis()))
     try { Db.get(this).usage("command", "turn") } catch (_: Exception) {}
 
     // Fast local self-awareness/app-control path (works offline/connected; keeps real state).
@@ -2139,6 +2146,7 @@ class VoiceService : Service() {
               }
               Bus.setStatus(stLabel)
               noteSession(status = "executing", activeGoal = lastTaskNote, lastStep = "running $name ($stLabel)", pending = "complete $name and continue task")
+              TaskRunStore.update(this, status = "active", lastTool = name, lastStep = "running $name ($stLabel)", blocker = "")
               Bus.diag("tool", "$name $args")
               val sig = ToolFailSig(name, toolFailureSig(name, args))
               val priorFails = synchronized(toolFailCounts) { toolFailCounts[sig] ?: 0 }
@@ -2203,6 +2211,21 @@ class VoiceService : Service() {
           try {
             lastToolCompletedAt = System.currentTimeMillis()
             main.removeCallbacks(endToEndWatchdog)
+            try {
+              val screenHint = Regex("""(?is)Screen now:\s*(.+)""").find(lastToolResult)?.groupValues?.getOrNull(1)?.take(350)
+                ?: Regex("""(?is)screen:\s*(.+)""").find(lastToolResult)?.groupValues?.getOrNull(1)?.take(350)
+                ?: lastToolResult.take(220)
+              val blocker = if (batchNeedsUser) TaskCompletion.blockerReason(lastToolResult, userBlocked = true) ?: "Needs user input" else ""
+              val status = when {
+                batchNeedsUser -> "blocked"
+                batchHadError -> "active"
+                else -> "active"
+              }
+              if (lastTaskNote.isNotBlank()) {
+                TaskRunStore.update(this, status = status, stepDelta = if (!batchHadError && !batchNeedsUser && lastToolName.isNotBlank()) 1 else 0,
+                  lastTool = lastToolName, lastStep = if (batchNeedsUser) blocker else "completed $lastToolName", lastScreen = screenHint, blocker = blocker)
+              }
+            } catch (_: Exception) {}
             val goal = lastTaskNote.trim()
             if (goal.isNotBlank() && pendingVoice.isEmpty() && isSaraActive && !TaskControl.isStop(Bus.lastUser)) {
               val eval = DualBrainCoordinator.evaluateCompletion(goal, lastToolName, lastToolResult, batchHadError, batchNeedsUser)
