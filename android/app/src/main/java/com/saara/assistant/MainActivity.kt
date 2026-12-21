@@ -224,8 +224,8 @@ class MainActivity : AppCompatActivity() {
   override fun onCreate(b: Bundle?) {
     try {
       super.onCreate(b)
-      // User-requested: remove mic-blocking privacy settings that reduce hearing.
-      try { Prefs.plain(this).edit().putBoolean("f_only_user_voice", false).putBoolean("f_voice_verify_all", false).putBoolean("f_bubble_mic_gate", false).putBoolean("f_voice_reject_media", false).apply() } catch (_: Exception) {}
+      // User-requested: remove mic-blocking privacy settings that reduce hearing; keep clipboard access enabled.
+      try { Prefs.plain(this).edit().putBoolean("f_only_user_voice", false).putBoolean("f_voice_verify_all", false).putBoolean("f_bubble_mic_gate", false).putBoolean("f_voice_reject_media", false).putBoolean("f_clipboard", true).apply() } catch (_: Exception) {}
       if (intent?.getBooleanExtra("finish_all", false) == true) {
         handleIntentActions(intent)
         return

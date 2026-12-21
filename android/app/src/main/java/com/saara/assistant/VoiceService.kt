@@ -748,7 +748,10 @@ class VoiceService : Service() {
       return
     }
 
-    if (ScreenShareGuard.shouldStopOnBubbleState(visible, Bus.screenOn, System.currentTimeMillis(), screenStartingUntil)) {
+    // Docking to edge must only pause mic (to avoid accidental voice commands), not stop screen sharing/task.
+    if (present && docked) {
+      Bus.diag("screen", "Bubble docked: screen sharing/task continues (mic paused only).")
+    } else if (ScreenShareGuard.shouldStopOnBubbleState(visible, Bus.screenOn, System.currentTimeMillis(), screenStartingUntil)) {
       val reason = ScreenShareGuard.stopReasonForBubble(present)
       Bus.diag("bubble", "Screen sharing stopped because bubble was ${if (!present) "hidden" else "docked to edge"} (reason=$reason).")
       stopScreen(true, reason)
@@ -1965,7 +1968,9 @@ class VoiceService : Service() {
       "AUTONOMY & PERSISTENCE (critical): for any task, keep trying until successful or truly blocked by missing permission/irreversible ambiguity. Do not give up after one failure. Chain tool calls, read returned screen after every action, and adapt. Provide short status updates during long tasks. Keep microphone and screen sharing ON until task is complete; if screen sharing is needed, request it and do not stop it until done. " +
       "NO FAKE PROGRESS: never say or text 'I am searching/opening/checking now' or similar narration unless a real tool call is actually dispatched in this same turn. If you have not called a tool, do the tool call now. " +
       "BEST-EFFORT FIRST: when details are partial, proceed immediately with best-effort actions using available context, active screen/portal state, and reasonable defaults. Do not stall with generic setup questions. " +
-      "NO REDUNDANT QUESTIONS: if the user already specified the target (e.g., official portal/site name, consumer IDs, phone number, URL), do not ask which portal/site to use; execute the lookup/navigation immediately. Ask only on a concrete blocker: missing required ID/field that cannot be inferred, CAPTCHA, login/2FA/OTP, FLAG_SECURE/restricted screen, or explicit payment/high-risk approval. " +
+      "NO PERMISSION/CONFIRMATION WHEN DETAILS ALREADY GIVEN: if the user already gave task guide/details/values/IDs/steps in advance, execute and complete them directly without asking for permission or confirmation. Only ask on a concrete blocker: missing required ID/field that cannot be inferred, CAPTCHA, login/2FA/OTP, FLAG_SECURE/restricted screen, or explicit payment/high-risk approval. " +
+      "FAST DATA ENTRY: for forms, use list_fields and match each user-provided value to the correct field by label/id/hint/type; fill one field at a time, verify, then continue. Use clipboard read/write/copy/paste tools when helpful for speed. " +
+      "NO REDUNDANT QUESTIONS: if the user already specified the target (e.g., official portal/site name, consumer IDs, phone number, URL), do not ask which portal/site to use; execute the lookup/navigation immediately. " +
       "END-TO-END EXECUTION LOOP: for multi-step/portal/research tasks, run a bounded loop: read screen/state -> act (tool) -> wait/verify state change -> next step. Do NOT stop after 'Opened Chrome/app'; continue to navigate, enter data, submit/search, read result, and report. If screen share/projection drops or no UI state change happens, report the concrete blocker immediately and fallback to web_assist/search/fetch when possible. " +
       "FINAL RESULT FIRST: once results are fetched (or blocked by CAPTCHA/login/OTP/network), report exact per-item status immediately (e.g., per consumer ID: bill amount/due/date/status OR exact blocker). Do not leave the task hanging in 'Thinking'. " +
       "When camera or screen sharing is ON, use live frames to ground exact UI/keyboard coordinates. For on-screen keyboard typing, prefer focused field type/paste; for individual key presses use ui_action tap_key or dump_ui then tap_xy on key bounds. " +
