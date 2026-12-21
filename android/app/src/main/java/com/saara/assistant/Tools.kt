@@ -691,33 +691,25 @@ object Tools {
         val q = a.optString("query", a.optString("q", "")).trim()
         val urlsRaw = a.optString("urls", "").trim()
         val url = a.optString("url").trim()
-        val urls = (if (urlsRaw.isNotBlank()) urlsRaw.split('
-', ',', ' ') else emptyList()).map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }.toMutableList()
+        val urls = (if (urlsRaw.isNotBlank()) urlsRaw.split('\n', ',', ' ') else emptyList()).map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }.toMutableList()
         if (url.startsWith("http://") || url.startsWith("https://")) urls.add(0, url)
         val sb = StringBuilder()
         if (q.isNotBlank()) {
           val search = "https://www.google.com/search?q=" + Uri.encode(q)
-          sb.append("Research query: ").append(q).append('
-')
-          sb.append("Search URL: ").append(search).append('
-')
+          sb.append("Research query: ").append(q).append('\n')
+          sb.append("Search URL: ").append(search).append('\n')
         }
         if (urls.isEmpty()) {
-          sb.append("No source URLs provided. Open/search reliable sources, then call web_assist action=research with urls to compare.
-")
+          sb.append("No source URLs provided. Open/search reliable sources, then call web_assist action=research with urls to compare.\n")
           sb.append("Return format: short summary, source links, key differences, recommended action.")
           return sb.toString()
         }
         val picked = urls.distinct().take(3)
         picked.forEachIndexed { i, u ->
-          sb.append("
-Source ").append(i + 1).append(": ").append(u).append('
-')
-          sb.append(fetchUrlText(u).take(1800)).append('
-')
+          sb.append("\nSource ").append(i + 1).append(": ").append(u).append('\n')
+          sb.append(fetchUrlText(u).take(1800)).append('\n')
         }
-        sb.append("
-Instruction: give short summary, compare key points, list source links, then suggest best action.")
+        sb.append("\nInstruction: give short summary, compare key points, list source links, then suggest best action.")
         return sb.toString().take(7000)
       }
       else -> "error: unknown web_assist action '$action'"
@@ -807,8 +799,7 @@ Instruction: give short summary, compare key points, list source links, then sug
         val q = a.optString("query","").trim().lowercase(Locale.ROOT)
         val all = Db.get(c).facts().filter { it.cat == "skill_store" }
         val hits = if (q.isBlank()) all.take(20) else all.filter { it.text.lowercase(Locale.ROOT).contains(q) }.take(20)
-        if (hits.isEmpty()) "No custom skills/playbooks saved." else hits.joinToString("
-") { "- #${it.id} ${it.text.take(180)}" }
+        if (hits.isEmpty()) "No custom skills/playbooks saved." else hits.joinToString("\n") { "- #${it.id} ${it.text.take(180)}" }
       }
       "skill_store_add" -> {
         val name = a.optString("name","").trim()
