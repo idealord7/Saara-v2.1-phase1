@@ -67,6 +67,14 @@ class SaaraAccessibility : AccessibilityService() {
       "dump_ui" -> return dump(12000)
       "dump_small" -> return dump(3000)
       "list_fields" -> return listFieldsResult()
+      "find_text" -> {
+        val t = m.optString("text").trim()
+        if (t.isBlank()) return "error: text is required"
+        val n = nodeForText(t) ?: return "not found: '$t'. Try dump_ui/list_fields or scroll."
+        val b = bounds(n)
+        val id = n.viewIdResourceName?.substringAfter('/') ?: ""
+        return "found '$t' id='${id.ifBlank { "-" }}' bounds=${b.left},${b.top},${b.right},${b.bottom} center=${b.centerX()},${b.centerY()} clickable=${n.isClickable} editable=${n.isEditable}. Screen now: " + dump(1800)
+      }
       "tap_text" -> {
         val t = m.optString("text")
         if (t.isBlank()) return "error: text is required"
