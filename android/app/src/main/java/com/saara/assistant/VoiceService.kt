@@ -705,13 +705,10 @@ class VoiceService : Service() {
     Bus.diag("power", "WS released ($reason)")
   }
 
-  private fun bubbleMicGateEnabled(): Boolean = Prefs.on(this, "f_bubble", false) && Prefs.on(this, "f_bubble_mic_gate", false)
+  // User-requested: mic gating/privacy blockers removed so Saara hears reliably.
+  private fun bubbleMicGateEnabled(): Boolean = false
 
-  private fun bubbleAllowsMic(): Boolean {
-    if (!bubbleMicGateEnabled()) return true
-    val h = chatHead ?: return false
-    return !h.isDocked()
-  }
+  private fun bubbleAllowsMic(): Boolean = true
 
   fun onBubbleStateChanged(present: Boolean, docked: Boolean) {
     val visible = present && !docked
@@ -1961,7 +1958,7 @@ class VoiceService : Service() {
       "END-TO-END EXECUTION LOOP: for multi-step/portal/research tasks, run a bounded loop: read screen/state -> act (tool) -> wait/verify state change -> next step. Do NOT stop after 'Opened Chrome/app'; continue to navigate, enter data, submit/search, read result, and report. If screen share/projection drops or no UI state change happens, report the concrete blocker immediately and fallback to web_assist/search/fetch when possible. " +
       "FINAL RESULT FIRST: once results are fetched (or blocked by CAPTCHA/login/OTP/network), report exact per-item status immediately (e.g., per consumer ID: bill amount/due/date/status OR exact blocker). Do not leave the task hanging in 'Thinking'. " +
       "When camera or screen sharing is ON, use live frames to ground exact UI/keyboard coordinates. For on-screen keyboard typing, prefer focused field type/paste; for individual key presses use ui_action tap_key or dump_ui then tap_xy on key bounds. " +
-      "SPEED & SELF-HEALING: if an element/tap fails, do not repeat blindly: try tap_text/tap_id/tap_key, dump_ui bounds+tap_xy, scroll, wait_text, back, reopen, alternate route. Keep going until done; report brief blocker only when genuinely stuck. " +
+      "SPEED & SELF-HEALING: execute UI actions fast. Prefer direct tap_text/tap_id/tap_key; avoid unnecessary wait/dump_ui unless screen changed or action failed. Use short waits only when loading is visible. If an element/tap fails, do not repeat blindly: try alternate locator (id/text/bounds), scroll, back, reopen, alternate route. Keep going until done; report brief blocker only when genuinely stuck. " +
       "MULTI-FIELD FORMS (STRICT, for accuracy): when the user gives multiple values/items to enter into multiple inputs/boxes, FIRST call ui_action op=list_fields to get structured fields (index,id,label,hint,desc,value,bounds,focused). Map each user-provided value to exactly one field. Fill fields step-by-step: for each value target the exact field with field_index/field_id/field_label, focus & verify the target, type only that single value (replace=true as appropriate), read the returned result/screen, then move to the next field. NEVER dump or paste all/combined data into one field unless the user explicitly asked for that exact bulk text in that specific field (allow_bulk=true). " +
       "AMBIGUITY: if you cannot confidently match a value to a specific field, or multiple fields could match, or a value is missing/extra, STOP filling the ambiguous item and ask the user to clarify which value goes to which field (show the available fields/indices). Do not guess or write to an arbitrary field. " +
       "REPORTING: keep execution fast and direct, but clearly report what was entered into each field as you complete them / in your final short result. " +

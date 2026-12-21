@@ -131,11 +131,11 @@ class SaaraAccessibility : AccessibilityService() {
   }
 
   /** Short pause so the UI settles, then returns what is on screen now. */
-  private fun settled(msg: String): String { sleep(550); return "$msg. Screen now: " + dump(3000) }
+  private fun settled(msg: String): String { sleep(220); return "$msg. Screen now: " + dump(3000) }
 
   // ---------- reading the screen ----------
   private fun root(): AccessibilityNodeInfo? {
-    repeat(6) { rootInActiveWindow?.let { return it }; sleep(200) }
+    repeat(6) { rootInActiveWindow?.let { return it }; sleep(100) }
     return null
   }
   private fun allRoots(): List<AccessibilityNodeInfo> {
@@ -337,7 +337,7 @@ class SaaraAccessibility : AccessibilityService() {
   private fun focusField(f: FieldInfo) {
     try { f.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Exception) {}
     try { f.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Exception) {}
-    sleep(250)
+    sleep(120)
   }
 
   private fun isPlaceholderText(n: AccessibilityNodeInfo, raw: String): Boolean {
@@ -369,7 +369,7 @@ class SaaraAccessibility : AccessibilityService() {
       // Fallback: focus, clear placeholder/old content when replacing, then paste intended text only.
       try { n.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Exception) {}
       try { n.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Exception) {}
-      sleep(120)
+      sleep(60)
       if (wantReplace) {
         try {
           val lenNow = try { n.text?.toString()?.length ?: rawCur.length } catch (_: Exception) { rawCur.length }
@@ -480,7 +480,7 @@ class SaaraAccessibility : AccessibilityService() {
   private fun tapTextSmart(t: String): Boolean {
     repeat(2) { attempt ->
       if (tapSmart(t)) return true
-      if (attempt == 0) sleep(350)
+      if (attempt == 0) sleep(150)
     }
     val n = nodeForText(t) ?: return false
     if (clickNode(n)) return true
@@ -575,7 +575,7 @@ class SaaraAccessibility : AccessibilityService() {
   private fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, dur: Long): Boolean {
     val p = Path().apply { moveTo(x1, y1); if (x1 != x2 || y1 != y2) lineTo(x2, y2) }
     val ok = dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, dur)).build(), null, null)
-    sleep(dur + 150)
+    sleep(dur + 40)
     return ok
   }
   private fun clampX(x: Float) = x.coerceIn(2f, (sw() - 2).coerceAtLeast(2).toFloat())
@@ -586,7 +586,7 @@ class SaaraAccessibility : AccessibilityService() {
     sleep(60)
     return ok
   }
-  private fun doubleTap(x: Float, y: Float) { tapXY(x, y); sleep(90); tapXY(x, y) }
+  private fun doubleTap(x: Float, y: Float) { tapXY(x, y); sleep(60); tapXY(x, y) }
 
   private fun waitText(t: String, timeoutMs: Long): String {
     val q = t.trim()

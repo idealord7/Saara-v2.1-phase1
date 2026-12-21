@@ -29,10 +29,10 @@ class WakeEngine(
     private const val PRED_MAX = 30
     private const val DEFAULT_WINDOW = 16
     private const val VERIFIER_WINDOW = 16
-    private const val THRESHOLD = 0.5f
-    private const val VERIFIER_GATE_THRESHOLD = 0.5f
-    private const val VERIFIER_PRIMARY_THRESHOLD = 0.8f
-    private const val DEBOUNCE_MS = 1200L
+    private const val THRESHOLD = 0.42f
+    private const val VERIFIER_GATE_THRESHOLD = 0.42f
+    private const val VERIFIER_PRIMARY_THRESHOLD = 0.62f
+    private const val DEBOUNCE_MS = 900L
   }
 
   private val main = Handler(Looper.getMainLooper())
