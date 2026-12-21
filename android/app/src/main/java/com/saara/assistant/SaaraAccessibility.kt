@@ -121,35 +121,77 @@ class SaaraAccessibility : AccessibilityService() {
         return if (tapIdSmart(id)) settled("tapped id '$id' (after scroll self-heal)")
         else "not found: id '$id' after retries+self-heal. Call dump_ui or list_fields and use the short id shown there."
       }
-      "tap_xy" -> { if (!m.has("x") || !m.has("y")) return "error: x and y are required"; tapXY(m.optDouble("x").toFloat(), m.optDouble("y").toFloat()); return settled("tapped xy") }
+      "tap_xy" -> {
+        if (!m.has("x") || !m.has("y")) return "error: x and y are required"
+        val count = m.optInt("count", 1).coerceIn(1, 20)
+        val interval = m.optLong("interval_ms", 55).coerceIn(15, 2000)
+        val hold = m.optLong("hold_ms", 55).coerceIn(20, 5000)
+        val x = m.optDouble("x").toFloat(); val y = m.optDouble("y").toFloat()
+        repeat(count) { i -> tapXY(x, y, hold); if (i < count - 1) sleep(interval) }
+        return settled("tapped xy ($count)")
+      }
       "tap_key" -> return tapKey(m.optString("text").ifBlank { m.optString("key") })
       "double_tap" -> {
         val t = m.optString("text")
+        val count = m.optInt("count", 2).coerceIn(2, 20)
         if (t.isNotBlank()) {
           val n = nodeForText(t) ?: return "not found: '$t'"
-          val b = bounds(n); doubleTap(b.exactCenterX(), b.exactCenterY())
-        } else doubleTap(m.optDouble("x").toFloat(), m.optDouble("y").toFloat())
-        return settled("double tapped")
+          val b = bounds(n); multiTap(b.exactCenterX(), b.exactCenterY(), count, m.optLong("interval_ms", 55))
+        } else multiTap(m.optDouble("x").toFloat(), m.optDouble("y").toFloat(), count, m.optLong("interval_ms", 55))
+        return settled("double/multi tapped ($count)")
+      }
+      "multi_tap" -> {
+        val count = m.optInt("count", 3).coerceIn(1, 30)
+        val interval = m.optLong("interval_ms", 50).coerceIn(10, 2000)
+        multiTap(m.optDouble("x").toFloat(), m.optDouble("y").toFloat(), count, interval)
+        return settled("multi tapped ($count)")
       }
       "long_press" -> {
+        val dur = m.optLong("duration_ms", m.optLong("ms", 800)).coerceIn(200, 10000)
         val t = m.optString("text")
         if (t.isNotBlank()) {
           val n = allRoots().firstNotNullOfOrNull { r -> find(r) { hay(it).contains(t, true) && it.isVisibleToUser }.firstOrNull() }
             ?: return "not found: '$t'"
-          val b = bounds(n); gesture(b.exactCenterX(), b.exactCenterY(), b.exactCenterX(), b.exactCenterY(), 800)
-        } else gesture(m.optDouble("x").toFloat(), m.optDouble("y").toFloat(), m.optDouble("x").toFloat(), m.optDouble("y").toFloat(), 800)
-        return settled("long pressed")
+          val b = bounds(n); gesture(b.exactCenterX(), b.exactCenterY(), b.exactCenterX()+1f, b.exactCenterY()+1f, dur)
+        } else gesture(m.optDouble("x").toFloat(), m.optDouble("y").toFloat(), m.optDouble("x").toFloat()+1f, m.optDouble("y").toFloat()+1f, dur)
+        return settled("long pressed ${dur}ms")
       }
-      "swipe" -> {
-        if (m.has("x2")) gesture(m.optDouble("x").toFloat(), m.optDouble("y").toFloat(), m.optDouble("x2").toFloat(), m.optDouble("y2").toFloat(), 350)
+      "swipe", "drag" -> {
+        val dur = m.optLong("duration_ms", m.optLong("ms", when(m.optString("speed").lowercase()){ "fast"->120L; "slow"->700L; else->300L })).coerceIn(20, 10000)
+        if (m.has("x2")) swipeGesture(m.optDouble("x").toFloat(), m.optDouble("y").toFloat(), m.optDouble("x2").toFloat(), m.optDouble("y2").toFloat(), dur)
         else when (m.optString("direction").lowercase()) {
-          "up" -> gesture(w / 2, h * 0.75f, w / 2, h * 0.30f, 350)
-          "down" -> gesture(w / 2, h * 0.30f, w / 2, h * 0.75f, 350)
-          "left" -> gesture(w * 0.85f, h / 2, w * 0.15f, h / 2, 350)
-          "right" -> gesture(w * 0.15f, h / 2, w * 0.85f, h / 2, 350)
+          "up" -> swipeGesture(w / 2, h * 0.75f, w / 2, h * 0.25f, dur)
+          "down" -> swipeGesture(w / 2, h * 0.25f, w / 2, h * 0.75f, dur)
+          "left" -> swipeGesture(w * 0.85f, h / 2, w * 0.15f, h / 2, dur)
+          "right" -> swipeGesture(w * 0.15f, h / 2, w * 0.85f, h / 2, dur)
           else -> return "error: direction must be up/down/left/right or give x,y,x2,y2"
         }
-        return settled("swiped")
+        return settled("swiped/dragged ${dur}ms")
+      }
+      "draw", "gesture_path" -> {
+        val pts = m.optJSONArray("points") ?: return "error: points array required [[x,y],...]"
+        val list = ArrayList<Pair<Float, Float>>()
+        for (i in 0 until pts.length()) {
+          val p = pts.optJSONArray(i) ?: continue
+          if (p.length() >= 2) list.add(p.optDouble(0).toFloat() to p.optDouble(1).toFloat())
+        }
+        val dur = m.optLong("duration_ms", m.optLong("ms", 500)).coerceIn(30, 15000)
+        if (list.size < 2) return "error: need at least 2 points"
+        drawPath(list, dur)
+        return settled("drew path (${list.size} points, ${dur}ms)")
+      }
+      "pinch", "multi_touch" -> {
+        val dur = m.optLong("duration_ms", m.optLong("ms", 350)).coerceIn(30, 10000)
+        val cx = m.optDouble("x", (w/2).toDouble()).toFloat()
+        val cy = m.optDouble("y", (h/2).toDouble()).toFloat()
+        val gap = m.optDouble("gap", (w*0.15)).toFloat()
+        val dir = m.optString("direction", "out").lowercase() // out=zoom in, in=zoom out
+        val ok = if (dir == "in") {
+          multiTouch(cx-gap, cy, cx-gap/3, cy, cx+gap, cy, cx+gap/3, cy, dur)
+        } else {
+          multiTouch(cx-gap/3, cy, cx-gap, cy, cx+gap/3, cy, cx+gap, cy, dur)
+        }
+        return settled("multi-touch/pinch $dir ${dur}ms ok=$ok")
       }
       "type" -> return typeAction(m, clear = false)
       "clear_text" -> return typeAction(m, clear = true)
@@ -654,20 +696,44 @@ class SaaraAccessibility : AccessibilityService() {
     return !b.isEmpty && tapXY(b.exactCenterX(), b.exactCenterY())
   }
   private fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, dur: Long): Boolean {
-    val p = Path().apply { moveTo(x1, y1); if (x1 != x2 || y1 != y2) lineTo(x2, y2) }
-    val ok = dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, dur)).build(), null, null)
-    sleep(dur + 40)
+    val p = Path().apply { moveTo(clampX(x1), clampY(y1)); lineTo(clampX(x2), clampY(y2)) }
+    val ok = dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, dur.coerceIn(10, 10000))).build(), null, null)
+    sleep(dur.coerceIn(10, 10000) + 20)
     return ok
   }
   private fun clampX(x: Float) = x.coerceIn(2f, (sw() - 2).coerceAtLeast(2).toFloat())
   private fun clampY(y: Float) = y.coerceIn(2f, (sh() - 2).coerceAtLeast(2).toFloat())
-  private fun tapXY(x: Float, y: Float): Boolean {
+  private fun tapXY(x: Float, y: Float, holdMs: Long = 60): Boolean {
     val cx = clampX(x); val cy = clampY(y)
-    val ok = gesture(cx, cy, cx + 1f, cy + 1f, 70)
-    sleep(60)
+    val ok = gesture(cx, cy, cx + 1f, cy + 1f, holdMs.coerceIn(30, 5000))
+    sleep(30)
     return ok
   }
-  private fun doubleTap(x: Float, y: Float) { tapXY(x, y); sleep(60); tapXY(x, y) }
+  private fun doubleTap(x: Float, y: Float) { tapXY(x, y, 55); sleep(45); tapXY(x, y, 55) }
+  private fun multiTap(x: Float, y: Float, count: Int, intervalMs: Long = 60L) {
+    repeat(count.coerceIn(1, 10)) { i -> tapXY(x, y, 55); if (i < count - 1) sleep(intervalMs.coerceIn(20, 1000)) }
+  }
+  private fun swipeGesture(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
+    return gesture(x1, y1, x2, y2, durationMs.coerceIn(20, 10000))
+  }
+  private fun drawPath(points: List<Pair<Float, Float>>, durationMs: Long): Boolean {
+    if (points.size < 2) return false
+    val p = Path()
+    p.moveTo(clampX(points.first().first), clampY(points.first().second))
+    for (i in 1 until points.size) p.lineTo(clampX(points[i].first), clampY(points[i].second))
+    val ok = dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, durationMs.coerceIn(30, 15000))).build(), null, null)
+    sleep(durationMs.coerceIn(30, 15000) + 20)
+    return ok
+  }
+  private fun multiTouch(x1: Float, y1: Float, x2: Float, y2: Float, x1b: Float, y1b: Float, x2b: Float, y2b: Float, durationMs: Long): Boolean {
+    val p1 = Path().apply { moveTo(clampX(x1), clampY(y1)); lineTo(clampX(x2), clampY(y2)) }
+    val p2 = Path().apply { moveTo(clampX(x1b), clampY(y1b)); lineTo(clampX(x2b), clampY(y2b)) }
+    val s1 = GestureDescription.StrokeDescription(p1, 0, durationMs.coerceIn(30, 10000))
+    val s2 = GestureDescription.StrokeDescription(p2, 0, durationMs.coerceIn(30, 10000))
+    val ok = dispatchGesture(GestureDescription.Builder().addStroke(s1).addStroke(s2).build(), null, null)
+    sleep(durationMs.coerceIn(30, 10000) + 20)
+    return ok
+  }
 
   private fun waitText(t: String, timeoutMs: Long): String {
     val q = t.trim()
