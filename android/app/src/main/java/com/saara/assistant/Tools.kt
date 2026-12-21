@@ -409,20 +409,17 @@ object Tools {
     val p = Prefs.plain(c)
     val arr = try { org.json.JSONArray(p.getString("action_audit_v1", "[]")) } catch (_: Exception) { org.json.JSONArray() }
     if (arr.length() == 0) return "No action audit entries yet."
-    val sb = StringBuilder("Saara Action Audit (redacted)
-")
+    val sb = StringBuilder("Saara Action Audit (redacted)\n")
     val start = (arr.length() - limit.coerceIn(1, 120)).coerceAtLeast(0)
     for (i in start until arr.length()) {
       val raw = arr.optString(i)
       val o = try { JSONObject(raw) } catch (_: Exception) { null }
-      if (o == null) { sb.append("- ").append(raw.take(200)).append('
-'); continue }
+      if (o == null) { sb.append("- ").append(raw.take(200)).append('\n'); continue }
       val ts = java.text.SimpleDateFormat("dd MMM HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(o.optLong("ts")))
       sb.append("- [").append(ts).append("] ").append(if (o.optBoolean("ok")) "OK" else "FAIL")
         .append(" ").append(o.optString("tool"))
         .append(" | args=").append(o.optString("args").take(160))
-        .append(" | result=").append(o.optString("result").take(180)).append('
-')
+        .append(" | result=").append(o.optString("result").take(180)).append('\n')
     }
     return sb.toString().take(8000)
   }
