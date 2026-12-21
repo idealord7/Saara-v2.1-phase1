@@ -70,14 +70,19 @@ class SaaraAccessibility : AccessibilityService() {
       "tap_text" -> {
         val t = m.optString("text")
         if (t.isBlank()) return "error: text is required"
-        return if (tapTextSmart(t)) settled("tapped '$t'")
-        else "not found: '$t' after retries. Call dump_ui or list_fields, try a shorter label, scroll_down, or use tap_xy with bounds."
+        if (tapTextSmart(t)) return settled("tapped '$t'")
+        // Self-heal: scroll and retry once before giving up.
+        scroll(true); sleep(120)
+        return if (tapTextSmart(t)) settled("tapped '$t' (after scroll self-heal)")
+        else "not found: '$t' after retries+self-heal. Call dump_ui or list_fields, try a shorter label, scroll_up/down, or use tap_xy with bounds."
       }
       "tap_id" -> {
         val id = m.optString("id").trim()
         if (id.isBlank()) return "error: id is required"
-        return if (tapIdSmart(id)) settled("tapped id '$id'")
-        else "not found: id '$id' after retries. Call dump_ui or list_fields and use the short id shown there."
+        if (tapIdSmart(id)) return settled("tapped id '$id'")
+        scroll(true); sleep(120)
+        return if (tapIdSmart(id)) settled("tapped id '$id' (after scroll self-heal)")
+        else "not found: id '$id' after retries+self-heal. Call dump_ui or list_fields and use the short id shown there."
       }
       "tap_xy" -> { if (!m.has("x") || !m.has("y")) return "error: x and y are required"; tapXY(m.optDouble("x").toFloat(), m.optDouble("y").toFloat()); return settled("tapped xy") }
       "tap_key" -> return tapKey(m.optString("text").ifBlank { m.optString("key") })
