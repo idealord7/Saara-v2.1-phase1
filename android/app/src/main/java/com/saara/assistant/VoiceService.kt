@@ -795,6 +795,7 @@ class VoiceService : Service() {
         override fun onMicToggle() { toggleMic() }
         override fun onScreenToggle() { toggleScreenShareFromOverlay() }
         override fun onAssistantToggle() { toggleAssistantFromOverlay() }
+        override fun onResumeTask() { resumeLastTaskFromUi() }
         override fun onCloseRequested() { requestFullShutdownFromBubble() }
         override fun isMicOn(): Boolean = this@VoiceService.isMicOn()
         override fun isScreenOn(): Boolean = Bus.screenOn
@@ -890,6 +891,24 @@ class VoiceService : Service() {
   }
 
   fun sendText(t: String) { ensureWsForTask("text"); startSession(); processUtterance(t) }
+
+  fun resumeLastTaskFromUi() {
+    val st = try { Db.get(this).sessionState() } catch (_: Exception) { null }
+    val goal = when {
+      lastTaskNote.isNotBlank() -> lastTaskNote
+      st != null && st.activeGoal.isNotBlank() -> st.activeGoal
+      st != null && st.pending.isNotBlank() -> st.pending
+      else -> ""
+    }.trim()
+    if (goal.isBlank()) {
+      Bus.add("system", "No recent task to resume.", true)
+      Bus.setStatus("No task to resume")
+      return
+    }
+    Bus.add("system", "Resuming last task: ${goal.take(120)}", true)
+    Bus.setStatus("Working")
+    sendText("Resume the last unfinished task. Continue from where you stopped. Task: $goal")
+  }
 
   fun runScheduled(text: String): Boolean {
     val now = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault()).format(Date())
@@ -2103,7 +2122,16 @@ class VoiceService : Service() {
             var r = "error: tool failed"
             var executed = false
             try {
-              noteSession(status = "executing", activeGoal = lastTaskNote, lastStep = "running $name", pending = "complete $name and continue task")
+              val stLabel = when {
+                name == "ui_action" && args.optString("op") in setOf("dump_ui","dump_small","list_fields","wait_text") -> "Viewing screen"
+                name == "ui_action" -> "Executing ${args.optString("op").ifBlank { "ui" }}"
+                name.contains("memory") || name.contains("save") || name.contains("note") -> "Saving"
+                name.contains("search") || name.contains("web") || name.contains("fetch") -> "Working"
+                name == "saara_app_control" -> "Setting"
+                else -> "Executing"
+              }
+              Bus.setStatus(stLabel)
+              noteSession(status = "executing", activeGoal = lastTaskNote, lastStep = "running $name ($stLabel)", pending = "complete $name and continue task")
               Bus.diag("tool", "$name $args")
               val sig = ToolFailSig(name, toolFailureSig(name, args))
               val priorFails = synchronized(toolFailCounts) { toolFailCounts[sig] ?: 0 }

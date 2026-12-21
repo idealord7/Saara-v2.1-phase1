@@ -33,6 +33,7 @@ class ChatHeadOverlay(
     fun onMicToggle()
     fun onScreenToggle()
     fun onAssistantToggle()
+    fun onResumeTask() {}
     fun onCloseRequested() // user dropped on X - hide overlay, keep service/background wake
     fun isMicOn(): Boolean
     fun isScreenOn(): Boolean
@@ -498,6 +499,15 @@ class ChatHeadOverlay(
     }
     val pLp = LinearLayout.LayoutParams(dp(40), dp(40)); pLp.leftMargin = dp(6)
     inputRow.addView(photo, pLp)
+
+    val resume = TextView(ctx).apply {
+      text = "▶"; textSize = 16f; gravity = Gravity.CENTER; setTextColor(0xFFE3E3E3.toInt())
+      background = bg(0xFF2A2C2E.toInt(), 18)
+      contentDescription = "Resume last task"
+      setOnClickListener { callbacks.onResumeTask(); refreshStatus() }
+    }
+    val rLp = LinearLayout.LayoutParams(dp(40), dp(40)); rLp.leftMargin = dp(6)
+    inputRow.addView(resume, rLp)
 
     val input = EditText(ctx).apply {
       hint = "Message Saara…"; setHintTextColor(0xFF6F7580.toInt()); setTextColor(0xFFE3E3E3.toInt())
