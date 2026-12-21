@@ -61,9 +61,28 @@ class SaaraAccessibility : AccessibilityService() {
     } catch (_: Exception) { null }
   }
 
+  private fun looksLikeSecretField(f: FieldInfo): Boolean {
+    val hay = "${f.label} ${f.hint} ${f.desc} ${f.shortId}".lowercase()
+    return listOf("password","passcode","pin","otp","one time","cvv","cvc","card number","secret","upi pin").any { hay.contains(it) }
+  }
+
+  private fun validateInputFormat(field: FieldInfo, value: String): String? {
+    val hay = "${field.label} ${field.hint} ${field.desc} ${field.shortId}".lowercase()
+    val v = value.trim()
+    if (v.isBlank()) return null
+    if (listOf("email","e-mail").any { hay.contains(it) } && "@" !in v) return "format_warning: email field but value has no '@'"
+    if (listOf("phone","mobile","contact").any { hay.contains(it) } && Regex("""\d""").containsMatchIn(v) && v.filter { it.isDigit() }.length < 8) return "format_warning: phone/mobile field but value looks too short"
+    if (listOf("amount","price","total","rs","₹").any { hay.contains(it) } && !Regex("""\d""").containsMatchIn(v)) return "format_warning: amount field but value has no number"
+    return null
+  }
+
   private fun dispatch(m: JSONObject): String {
     val w = sw().toFloat(); val h = sh().toFloat()
-    when (val op = m.optString("op")) {
+    val op = m.optString("op")
+    if (m.optBoolean("dry_run", false)) {
+      return "DRY_RUN: op=$op target=${m.optString("text").ifBlank { m.optString("id").ifBlank { m.optString("field_label") } }} args=${m.toString().take(300)}. No action executed."
+    }
+    when (op) {
       "dump_ui" -> return dump(12000)
       "dump_small" -> return dump(3000)
       "list_fields" -> return listFieldsResult()
@@ -154,7 +173,28 @@ class SaaraAccessibility : AccessibilityService() {
   }
 
   /** Short pause so the UI settles, then returns what is on screen now. */
-  private fun settled(msg: String): String { sleep(220); return "$msg. Screen now: " + dump(3000) }
+  private fun screenSig(): String {
+    val r = root() ?: return "no-screen"
+    val sb = StringBuilder()
+    sb.append(r.packageName ?: "").append('|')
+    var n = 0
+    fun walk(x: AccessibilityNodeInfo) {
+      if (n > 40 || !x.isVisibleToUser) return
+      val t = ((x.text ?: x.contentDescription)?.toString() ?: "").trim()
+      if (t.isNotBlank()) { sb.append(t.take(30)).append('#'); n++ }
+      for (i in 0 until x.childCount) x.getChild(i)?.let { walk(it) }
+    }
+    walk(r)
+    return sb.toString().hashCode().toString()
+  }
+
+  private fun settled(msg: String): String {
+    val before = screenSig()
+    sleep(220)
+    val after = screenSig()
+    val changed = before != after
+    return "$msg. state_changed=$changed sig=$after. Screen now: " + dump(3000)
+  }
 
   // ---------- reading the screen ----------
   private fun root(): AccessibilityNodeInfo? {
@@ -430,6 +470,11 @@ class SaaraAccessibility : AccessibilityService() {
     val replace = m.optBoolean("replace", false) || clear
     val allowBulk = m.optBoolean("allow_bulk", false)
 
+    if (!clear && looksLikeSecretField(field)) {
+      return "ACTION_BLOCKED_SENSITIVE: target looks like a secret field (password/PIN/OTP/CVV). Saara will not auto-enter secrets. Ask user to enter manually. $pre " + listFieldsResult()
+    }
+    val fmt = if (!clear) validateInputFormat(field, text) else null
+
     if (!clear && !allowBulk && fields.size > 1) {
       val lines = text.replace("\r\n", "\n").split('\n').map { it.trim() }.filter { it.isNotEmpty() }
       if (lines.size > 1) {
@@ -441,7 +486,8 @@ class SaaraAccessibility : AccessibilityService() {
     val name = field.label.ifBlank { field.hint.ifBlank { field.shortId.ifBlank { "#${field.index}" } } }
     return if (result.ok) {
       val entered = if (clear) "(cleared)" else "'${text.take(120)}'"
-      settled("$pre Entered $entered into field '$name' [index ${field.index}]. Field now contains: '${result.finalValue.take(150)}'.")
+      val warn = if (fmt != null) " $fmt." else ""
+      settled("$pre Entered $entered into field '$name' [index ${field.index}]. Field now contains: '${result.finalValue.take(150)}'.$warn")
     } else {
       "$pre error: this field would not accept text. " + listFieldsResult()
     }
