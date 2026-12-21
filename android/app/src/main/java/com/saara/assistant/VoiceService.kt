@@ -1313,8 +1313,9 @@ class VoiceService : Service() {
       Bus.add("system", "Done: Stopped current task", true)
       resetSessionTimer(); return
     }
-    val isResume = n == "resume" || n == "resume task" || n == "resume last task" || n == "continue task" || n == "continue last task" ||
-      Regex("""\b(resume|continue)\b.*\b(task|work|kaj|kaam)\b""").containsMatchIn(n) || cleaned.contains("আগের কাজ চালু") || cleaned.contains("আগের কাজ continue")
+    val rn = normForCompare(cleaned)
+    val isResume = rn == "resume" || rn == "resume task" || rn == "resume last task" || rn == "continue task" || rn == "continue last task" ||
+      Regex("""\b(resume|continue)\b.*\b(task|work|kaj|kaam)\b""").containsMatchIn(rn) || cleaned.contains("আগের কাজ চালু") || cleaned.contains("আগের কাজ continue")
     if (isResume) {
       resumeLastTaskFromUi()
       resetSessionTimer(); return
