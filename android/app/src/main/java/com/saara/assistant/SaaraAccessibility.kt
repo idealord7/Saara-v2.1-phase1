@@ -193,6 +193,95 @@ class SaaraAccessibility : AccessibilityService() {
         }
         return settled("multi-touch/pinch $dir ${dur}ms ok=$ok")
       }
+      "double_tap_drag_zoom" -> {
+        val dur = m.optLong("duration_ms", 450).coerceIn(60, 5000)
+        val cx = m.optDouble("x", (w/2).toDouble()).toFloat()
+        val cy = m.optDouble("y", (h/2).toDouble()).toFloat()
+        val dist = m.optDouble("distance", (h*0.2)).toFloat()
+        val dir = m.optString("direction", "in").lowercase() // in=zoom in, out=zoom out
+        tapXY(cx, cy, 55); sleep(60); tapXY(cx, cy, 55)
+        val y2 = if (dir == "in") cy - dist else cy + dist
+        swipeGesture(cx, cy, cx, y2, dur)
+        return settled("double_tap_drag_zoom $dir ${dur}ms")
+      }
+      "rotate_gesture" -> {
+        val dur = m.optLong("duration_ms", 500).coerceIn(80, 10000)
+        val cx = m.optDouble("x", (w/2).toDouble()).toFloat()
+        val cy = m.optDouble("y", (h/2).toDouble()).toFloat()
+        val r = m.optDouble("radius", (w*0.12)).toFloat()
+        val dir = m.optString("direction", "cw").lowercase()
+        val ok = if (dir == "cw") {
+          multiTouch(cx-r, cy, cx, cy-r, cx+r, cy, cx, cy+r, dur)
+        } else {
+          multiTouch(cx-r, cy, cx, cy+r, cx+r, cy, cx, cy-r, dur)
+        }
+        return settled("rotate_gesture $dir ok=$ok")
+      }
+      "fling" -> {
+        val dur = m.optLong("duration_ms", 120).coerceIn(20, 1000)
+        if (m.has("x2")) swipeGesture(m.optDouble("x").toFloat(), m.optDouble("y").toFloat(), m.optDouble("x2").toFloat(), m.optDouble("y2").toFloat(), dur)
+        else when (m.optString("direction").lowercase()) {
+          "up" -> swipeGesture(w/2, h*0.78f, w/2, h*0.18f, dur)
+          "down" -> swipeGesture(w/2, h*0.22f, w/2, h*0.82f, dur)
+          "left" -> swipeGesture(w*0.85f, h/2, w*0.15f, h/2, dur)
+          "right" -> swipeGesture(w*0.15f, h/2, w*0.85f, h/2, dur)
+          else -> return "error: direction must be up/down/left/right or give x,y,x2,y2"
+        }
+        return settled("fling ${dur}ms")
+      }
+      "edge_swipe" -> {
+        val edge = m.optString("edge", "left").lowercase()
+        val dur = m.optLong("duration_ms", 220).coerceIn(40, 2000)
+        val (x1,y1,x2,y2) = when (edge) {
+          "right" -> listOf(w-2f, h*0.5f, w*0.55f, h*0.5f)
+          "top" -> listOf(w*0.5f, 2f, w*0.5f, h*0.45f)
+          "bottom" -> listOf(w*0.5f, h-2f, w*0.5f, h*0.55f)
+          else -> listOf(2f, h*0.5f, w*0.45f, h*0.5f)
+        }
+        swipeGesture(x1,y1,x2,y2,dur)
+        return settled("edge_swipe $edge ${dur}ms")
+      }
+      "slider_drag" -> {
+        val dur = m.optLong("duration_ms", 300).coerceIn(40, 5000)
+        val x1 = m.optDouble("x", 0.0).toFloat(); val y1 = m.optDouble("y", 0.0).toFloat()
+        val x2 = m.optDouble("x2", 0.0).toFloat(); val y2 = m.optDouble("y2", 0.0).toFloat()
+        swipeGesture(x1,y1,x2,y2,dur)
+        return settled("slider_drag ${dur}ms")
+      }
+      "stylus_gesture" -> {
+        val pts = m.optJSONArray("points") ?: return "error: points array required [[x,y],...]"
+        val list = ArrayList<Pair<Float, Float>>()
+        for (i in 0 until pts.length()) { val p = pts.optJSONArray(i) ?: continue; if (p.length()>=2) list.add(p.optDouble(0).toFloat() to p.optDouble(1).toFloat()) }
+        val dur = m.optLong("duration_ms", 400).coerceIn(30, 15000)
+        if (list.size < 2) return "error: need at least 2 points"
+        drawPath(list, dur)
+        return settled("stylus_gesture (${list.size} points, ${dur}ms)")
+      }
+      "multi_chord" -> {
+        val touches = m.optJSONArray("points") ?: return "error: points required for chord"
+        val dur = m.optLong("duration_ms", m.optLong("ms", 120)).coerceIn(20, 5000)
+        val strokes = ArrayList<GestureDescription.StrokeDescription>()
+        for (i in 0 until minOf(touches.length(), 5)) {
+          val p = touches.optJSONArray(i) ?: continue
+          if (p.length() < 2) continue
+          val x = clampX(p.optDouble(0).toFloat()); val y = clampY(p.optDouble(1).toFloat())
+          val x2 = if (p.length() >= 4) clampX(p.optDouble(2).toFloat()) else x+1f
+          val y2 = if (p.length() >= 4) clampY(p.optDouble(3).toFloat()) else y+1f
+          val path = Path().apply { moveTo(x,y); lineTo(x2,y2) }
+          strokes.add(GestureDescription.StrokeDescription(path, 0, dur))
+        }
+        if (strokes.isEmpty()) return "error: no valid chord points"
+        val b = GestureDescription.Builder(); strokes.forEach { b.addStroke(it) }
+        val ok = dispatchGesture(b.build(), null, null); sleep(dur + 20)
+        return settled("multi_chord ${strokes.size} points ${dur}ms ok=$ok")
+      }
+      "touch_down", "hold_frame", "touch_up" -> {
+        // AccessibilityService gesture API is atomic; simulate hold as a single long press gesture.
+        val dur = m.optLong("duration_ms", m.optLong("ms", if (op=="touch_down") 800 else if (op=="hold_frame") 1200 else 60)).coerceIn(30, 10000)
+        val x = m.optDouble("x", (w/2).toDouble()).toFloat(); val y = m.optDouble("y", (h/2).toDouble()).toFloat()
+        val ok = gesture(x,y,x+1f,y+1f,dur)
+        return settled("$op simulated_hold ${dur}ms ok=$ok (Accessibility gestures are atomic; for cross-frame hold use long_press with duration_ms)")
+      }
       "type" -> return typeAction(m, clear = false)
       "clear_text" -> return typeAction(m, clear = true)
       "select_all" -> return selectAllAction(m)
@@ -204,6 +293,17 @@ class SaaraAccessibility : AccessibilityService() {
       "home" -> { performGlobalAction(GLOBAL_ACTION_HOME); return settled("home") }
       "recents" -> { performGlobalAction(GLOBAL_ACTION_RECENTS); return settled("recents opened") }
       "notifications" -> { performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS); return settled("notification panel opened") }
+      "quick_settings" -> { performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS); return settled("quick settings opened") }
+      "screenshot" -> {
+        return if (android.os.Build.VERSION.SDK_INT >= 28) {
+          try { performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT); settled("screenshot requested") } catch (_: Exception) { "error: screenshot not supported on this device/version" }
+        } else "error: screenshot requires Android 9+"
+      }
+      "split_screen" -> {
+        return if (android.os.Build.VERSION.SDK_INT >= 24) {
+          try { performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN); settled("split screen toggled") } catch (_: Exception) { "error: split screen not supported" }
+        } else "error: split screen requires Android 7+"
+      }
       "scroll_down" -> { if (!scrollNode(true)) gesture(w / 2, h * 0.75f, w / 2, h * 0.30f, 350); return settled("scrolled down") }
       "scroll_up" -> { if (!scrollNode(false)) gesture(w / 2, h * 0.30f, w / 2, h * 0.75f, 350); return settled("scrolled up") }
       "wait" -> { sleep(m.optLong("ms", 1000).coerceIn(100, 10000)); return "waited. Screen now: " + dump(3000) }
