@@ -1545,32 +1545,48 @@ ${ref.take(12000)}"""
           Triple("🎙️", "Voice & Live Assistant", listOf(
             "Live voice conversation" to "Gemini Live voice mode, wake phrase, mute/unmute, interrupt/barge-in.",
             "Wake word + always-ready mode" to "Wake phrase detection and background listening when enabled.",
+            "Speak-while-listening" to "Saara can speak during active task/listening with self-echo suppression.",
             "Resume last task" to "Bubble ▶ button or say 'resume last task' to continue unfinished work.",
-            "Voice language control" to "Bangla/Hindi/English/Hinglish priority and voice settings."
+            "Voice language control" to "Bangla/Hindi/English/Hinglish priority and voice settings.",
+            "100% accuracy capture rule" to "Cross-check screen+voice for numbers/names/IDs; asks on ambiguity before fill/save."
+          )),
+          Triple("🫧", "Floating Bubble & Call", listOf(
+            "Floating bubble controls" to "Quick access bubble for start/stop/resume and status.",
+            "Edge dock behavior" to "Edge-docked bubble pauses mic but keeps screen sharing/task running.",
+            "Bubble status emojis" to "Shows thinking/executing/confused/error/working/viewing/saving/waiting/done/step states.",
+            "Incoming call voice control" to "Separate ON/OFF toggle for voice prompts/auto answer-reject voice triggers."
           )),
           Triple("🖥️", "Screen & UI Automation", listOf(
             "Screen understanding" to "Reads UI via Accessibility and screen share; finds text/buttons/fields.",
-            "Fast UI actions" to "Tap/type/scroll/swipe/back/home with self-healing retries.",
-            "Smart form autofill" to "Maps user-given data to correct fields and fills step-by-step.",
+            "Unified hit-map" to "hit_map merges accessibility targets (+optional OCR/Vision inputs) with bounds, clickable, parentClickable, offscreen, occluded, safeZone.",
+            "Live numbered markers" to "Toggle on-screen numbered target markers for visual grounding (Screen & Automation settings / markers_show).",
+            "Fast UI actions" to "Tap/type/scroll/swipe/back/home with self-healing retries and state verification.",
+            "Game-grade gestures" to "tap_xy(count/hold), multi_tap, long_press, drag/swipe fast/slow, fling, draw/gesture_path, pinch, rotate, double_tap_drag_zoom, multi_chord, edge_swipe, slider_drag.",
+            "Smart form autofill" to "Maps user-given data to correct fields and fills step-by-step with validation.",
             "Clipboard read/write" to "Copy/paste helpers for faster data entry.",
-            "OCR / ScreenAsk" to "Summarize screen or extract structured fields from current screen."
+            "OCR / ScreenAsk" to "Summarize screen or extract structured fields from current screen.",
+            "System controls" to "Back/Home/Recents/Notifications/Quick Settings/Screenshot/Split-screen (device-supported)."
           )),
           Triple("🧠", "AI Brain & Models", listOf(
             "Dual Brain (A/B)" to "Two Gemini keys with failover/peer review support.",
             "Model routing/fallback" to "Task-aware model selection and auto fallback on 503/429/timeout.",
-            "Best-effort execution" to "Continues with available context; asks only on concrete blockers."
+            "Best-effort execution" to "Continues with available context; asks only on concrete blockers.",
+            "Context-to-action routing" to "Chooses gesture/action by screen goal (map/feed/form/game/interrupt).",
+            "Capability self-awareness" to "Prompt includes real UI action registry so Saara avoids unsupported actions."
           )),
           Triple("🌐", "Web, Research & Learning", listOf(
             "Web assist" to "Open/fetch/search/save web procedures for portal workflows.",
             "Auto research/compare" to "Research query/URLs with summary, source links, differences, action suggestion.",
             "Guide learning" to "Learn from links/files/images/videos and save reusable guides.",
-            "Skill/Playbook store (no-code)" to "Save/list/get/delete custom skills/playbooks."
+            "Skill/Playbook store (no-code)" to "Save/list/get/delete custom skills/playbooks.",
+            "Structured export / table inspect" to "inspect_table and export_structured (JSON/CSV/Sheets/AppSheet payload)."
           )),
           Triple("📋", "Productivity & Personal Assistant", listOf(
             "Daily briefing" to "Summary of pending tasks/session/reminders/chat context with action suggestions.",
             "Tasks & reminders" to "Create/list/manage tasks and reminders.",
             "Call notes + follow-up" to "Save call notes/action items and create follow-up reminder.",
-            "Memory" to "Save/recall facts, notes, preferences, and task context."
+            "Memory" to "Save/recall facts, notes, preferences, and task context.",
+            "Task queue/checkpoint/resume" to "Queue tasks, pause/resume, checkpoint, rollback."
           )),
           Triple("👁️", "Camera, Vision & Guidance", listOf(
             "Camera Vision" to "Describe/analyze photos/screens, face remember (consent/local), invoice/day-book help.",
@@ -1582,16 +1598,24 @@ ${ref.take(12000)}"""
             "Automation rules" to "Trigger-condition-action automations.",
             "Calls/SMS/app actions" to "Device actions with confirmation gates where needed."
           )),
+          Triple("📊", "Task Graph, Audit & Rules", listOf(
+            "Action audit log" to "Redacted sensitive-safe log of actions, results, and verification state.",
+            "Export/Copy/Clear audit" to "Export or copy audit log for debugging; clear when needed.",
+            "Task graph state" to "Goal/step/status/screen/blocker summary and recent steps.",
+            "Per-app UI rules" to "Allow/block UI automation per app package/name (Settings > App UI Rules).",
+            "Per-app UI telemetry" to "DB-backed per-app/op success/latency stats (ui_perf) for adaptive tuning."
+          )),
           Triple("🔒", "Safety & Privacy", listOf(
             "Payment/sensitive gate" to "Default OFF, explicit per-action confirmation, no silent approval.",
             "Secret protection" to "No PIN/OTP/password/biometric capture or bypass.",
-            "Secure screen handling" to "FLAG_SECURE/restricted screens pause for manual control."
+            "Secure screen handling" to "FLAG_SECURE/restricted screens pause for manual control.",
+            "Redacted logs" to "Sensitive values masked in audit/diagnostics."
           )),
           Triple("🚀", "Advanced / Future", listOf(
             "Device handoff (foundation)" to "Copy task handoff package for PC/browser agent workflow.",
             "More coming" to "New features will appear in this tab automatically as they are added."
           ))
-        )
+        )        )
 
         groups.forEach { g ->
           val emoji = g.first; val gTitle = g.second; val items = g.third
@@ -2708,6 +2732,13 @@ ${text.take(12000)}"""
     }
     settingsSearchInput = search
     searchCard.addView(search)
+
+    val featBtn = btn("✨ Open Features Tab", ACC2) {
+      settingsCategory = "Features"
+      paintSettingsCategoryChips()
+      rebuildSettings(force = true, keepScroll = false)
+    }
+    searchCard.addView(featBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
     val chipsRow = LinearLayout(this); chipsRow.orientation = LinearLayout.HORIZONTAL
     settingsCategoryChips.clear()
