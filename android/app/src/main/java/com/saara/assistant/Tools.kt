@@ -60,9 +60,9 @@ object Tools {
 {"name":"reply_notification","description":"Reply to an incoming notification by key/sender (WhatsApp, WhatsApp Business, Telegram, SMS app notifications, etc.). Use when user asks to reply to a received message/notification. If key is unknown, provide sender/name; tool will target latest matching cached notification. Works via Notification access without opening app.","parameters":{"type":"OBJECT","properties":{"key":{"type":"STRING"},"sender":{"type":"STRING"},"text":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["text"]}},
 {"name":"send_direct_message","description":"Send a message directly without opening apps when possible. channel: sms | whatsapp | whatsapp_business | telegram. target=contact name or number. For sms sends via SMS manager. For WhatsApp/Telegram uses latest notification reply action for that sender/chat (no app open) and reports if no replyable notification exists.","parameters":{"type":"OBJECT","properties":{"channel":{"type":"STRING"},"target":{"type":"STRING"},"text":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["channel","target","text"]}},
 {"name":"fetch_url","description":"Fetch a public webpage or Google Sheet shared as 'Anyone with the link' and return its readable text.","parameters":{"type":"OBJECT","properties":{"url":{"type":"STRING"}},"required":["url"]}},
-{"name":"web_assist","description":"Web research and guided web task execution. action: fetch (url) to read page, open (url, mode=webview|chrome, title) to open site, save_procedure (title, steps, url) to store reusable steps with dedupe, list_procedures (query), search_hint (query) returns a suggested search URL. For unknown portal workflows, research first, save steps, then open in webview/chrome, collect missing user details one at a time, fill fields, and pause for explicit user confirmation before final submit/order/payment.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"mode":{"type":"STRING"},"title":{"type":"STRING"},"steps":{"type":"STRING"},"query":{"type":"STRING"}},"required":["action"]}},
+{"name":"web_assist","description":"Web research and guided web task execution. action: fetch (url) to read page, open (url, mode=webview|chrome, title) to open site, save_procedure (title, steps, url) to store reusable steps with dedupe, list_procedures (query), search_hint (query) returns a suggested search URL, research/compare (query, url/urls) fetches sources and returns evidence for short summary + source links + comparison + action suggestion. For unknown portal workflows, research first, save steps, then open in webview/chrome, collect missing user details one at a time, fill fields, and pause for explicit user confirmation before final submit/order/payment.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"urls":{"type":"STRING"},"mode":{"type":"STRING"},"title":{"type":"STRING"},"steps":{"type":"STRING"},"query":{"type":"STRING"},"q":{"type":"STRING"}},"required":["action"]}},
 {"name":"read_saara_self_state","description":"Read Saara's real app settings/state/capabilities. Use for questions like current settings, status, wake phrases, speaker focus, rules, auto-reply toggles, models, chat/session counts. section optional: all|status|settings|permissions|rules|history|models|capabilities.","parameters":{"type":"OBJECT","properties":{"section":{"type":"STRING"}}}},
-{"name":"saara_app_control","description":"Read or control Saara app settings/rules/models/history via voice. Actions: read_settings, read_clipboard, set_session_timeout, toggle_session_timeout, read_language, set_language, get_companion_mode, set_companion_mode, get_voice_settings, set_mode_voice, list_wake_phrases, add_wake_phrase, remove_wake_phrase, toggle_only_my_voice, toggle_verify_every_input, toggle_bypass_manual_tap, toggle_ignore_media_noise, set_voice_strictness, set_voice_match_threshold, enroll_voice, clear_voice_sample, test_voice_match, toggle_bubble_mic_gate, list_automation_rules, add_automation_rule, edit_automation_rule, delete_automation_rule, toggle_auto_reply_master, toggle_ai_auto_reply, list_reply_rules, add_reply_rule, edit_reply_rule, delete_reply_rule, list_pre_action_rules, add_pre_action_rule, edit_pre_action_rule, delete_pre_action_rule, clear_chat_history, clear_recent_session_state, detect_supported_models, set_model_settings, save_model_settings, clean_duplicates, list_behaviors, start_behavior_recording, stop_behavior_recording, replay_behavior, delete_behavior, get_power_mode, set_power_mode, power_status, acquire_power_lease, release_power_lease. Destructive actions require confirmed=true.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"section":{"type":"STRING"},"value":{"type":"STRING"},"enabled":{"type":"BOOLEAN"},"seconds":{"type":"NUMBER"},"percent":{"type":"NUMBER"},"id":{"type":"NUMBER"},"name":{"type":"STRING"},"text":{"type":"STRING"},"trigger":{"type":"STRING"},"condition":{"type":"STRING"},"ruleAction":{"type":"STRING"},"cooldownMs":{"type":"NUMBER"},"apps":{"type":"STRING"},"senders":{"type":"STRING"},"blockedSenders":{"type":"STRING"},"chatType":{"type":"STRING"},"keywords":{"type":"STRING"},"quietStart":{"type":"STRING"},"quietEnd":{"type":"STRING"},"screenOffOnly":{"type":"BOOLEAN"},"mode":{"type":"STRING"},"instruction":{"type":"STRING"},"replyData":{"type":"STRING"},"vipSenders":{"type":"STRING"},"muteSenders":{"type":"STRING"},"primaryModel":{"type":"STRING"},"fallbackModels":{"type":"STRING"},"autoReplyModel":{"type":"STRING"},"visionModel":{"type":"STRING"},"complexModel":{"type":"STRING"},"autoFallback":{"type":"BOOLEAN"},"smartSelection":{"type":"BOOLEAN"},"retryCount":{"type":"NUMBER"},"retryDelayMs":{"type":"NUMBER"},"capability":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}}
+{"name":"saara_app_control","description":"Read or control Saara app settings/rules/models/history via voice. Actions: read_settings, read_clipboard, daily_briefing, save_call_note, set_session_timeout, toggle_session_timeout, read_language, set_language, get_companion_mode, set_companion_mode, get_voice_settings, set_mode_voice, list_wake_phrases, add_wake_phrase, remove_wake_phrase, toggle_only_my_voice, toggle_verify_every_input, toggle_bypass_manual_tap, toggle_ignore_media_noise, set_voice_strictness, set_voice_match_threshold, enroll_voice, clear_voice_sample, test_voice_match, toggle_bubble_mic_gate, list_automation_rules, add_automation_rule, edit_automation_rule, delete_automation_rule, toggle_auto_reply_master, toggle_ai_auto_reply, list_reply_rules, add_reply_rule, edit_reply_rule, delete_reply_rule, list_pre_action_rules, add_pre_action_rule, edit_pre_action_rule, delete_pre_action_rule, clear_chat_history, clear_recent_session_state, detect_supported_models, set_model_settings, save_model_settings, clean_duplicates, list_behaviors, start_behavior_recording, stop_behavior_recording, replay_behavior, delete_behavior, get_power_mode, set_power_mode, power_status, acquire_power_lease, release_power_lease. Destructive actions require confirmed=true.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"section":{"type":"STRING"},"value":{"type":"STRING"},"enabled":{"type":"BOOLEAN"},"seconds":{"type":"NUMBER"},"percent":{"type":"NUMBER"},"id":{"type":"NUMBER"},"name":{"type":"STRING"},"text":{"type":"STRING"},"trigger":{"type":"STRING"},"condition":{"type":"STRING"},"ruleAction":{"type":"STRING"},"cooldownMs":{"type":"NUMBER"},"apps":{"type":"STRING"},"senders":{"type":"STRING"},"blockedSenders":{"type":"STRING"},"chatType":{"type":"STRING"},"keywords":{"type":"STRING"},"quietStart":{"type":"STRING"},"quietEnd":{"type":"STRING"},"screenOffOnly":{"type":"BOOLEAN"},"mode":{"type":"STRING"},"instruction":{"type":"STRING"},"replyData":{"type":"STRING"},"vipSenders":{"type":"STRING"},"muteSenders":{"type":"STRING"},"primaryModel":{"type":"STRING"},"fallbackModels":{"type":"STRING"},"autoReplyModel":{"type":"STRING"},"visionModel":{"type":"STRING"},"complexModel":{"type":"STRING"},"autoFallback":{"type":"BOOLEAN"},"smartSelection":{"type":"BOOLEAN"},"retryCount":{"type":"NUMBER"},"retryDelayMs":{"type":"NUMBER"},"capability":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}}
 ]}]""")
 
   fun shopReport(c: Context, item: String): String {
@@ -605,6 +605,50 @@ object Tools {
     try { Bus.ping() } catch (_: Exception) {}
   }
 
+  private fun dailyBriefing(c: Context): String {
+    val db = Db.get(c)
+    val now = System.currentTimeMillis()
+    val sb = StringBuilder()
+    sb.append("Daily briefing (${java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date(now))})\n")
+    try {
+      val run = TaskRunStore.get(c)
+      if (run.goal.isNotBlank() && run.status !in setOf("done","stopped","idle")) {
+        sb.append("- Pending task: ${run.goal.take(120)}")
+        if (run.step > 0) sb.append(" (step ${run.step})")
+        if (run.blocker.isNotBlank()) sb.append(" | blocker: ${run.blocker.take(80)}")
+        sb.append('\n')
+      }
+    } catch (_: Exception) {}
+    try {
+      val st = db.sessionState()
+      if (st.activeGoal.isNotBlank() || st.pending.isNotBlank()) {
+        sb.append("- Last session: ${st.activeGoal.ifBlank { st.pending }.take(120)}")
+        if (st.lastError.isNotBlank()) sb.append(" | issue: ${st.lastError.take(80)}")
+        sb.append('\n')
+      }
+    } catch (_: Exception) {}
+    try {
+      val tasks = db.tasks().take(8)
+      if (tasks.isNotEmpty()) {
+        sb.append("- Saved tasks/reminders:\n")
+        tasks.forEach { t ->
+          val due = if (t.whenMs > 0) java.text.SimpleDateFormat("dd MMM hh:mm a", java.util.Locale.getDefault()).format(java.util.Date(t.whenMs)) else "no time"
+          sb.append("  • ${t.text.take(100)} (due $due)\n")
+        }
+      }
+    } catch (_: Exception) {}
+    try {
+      val recent = db.chatRecent(6)
+      if (recent.isNotEmpty()) {
+        sb.append("- Recent chat context:\n")
+        recent.forEach { m -> sb.append("  • ${m.role}: ${m.text.take(90)}\n") }
+      }
+    } catch (_: Exception) {}
+    if (sb.lines().size <= 2) sb.append("- No pending items found. Ask me to check messages/calls/calendar with permissions enabled.\n")
+    sb.append("Action suggestions: resume pending task, reply to important messages, or set a reminder.")
+    return sb.toString().take(3500)
+  }
+
   private fun webAssist(c: Context, a: JSONObject): String {
     val action = a.optString("action").trim().lowercase(Locale.ROOT)
     return when (action) {
@@ -642,6 +686,39 @@ object Tools {
         if (q.isBlank()) return "error: query required"
         val url = "https://www.google.com/search?q=" + Uri.encode(q)
         "Suggested search URL: $url (use web_assist action=open or fetch after choosing a reliable result)."
+      }
+      "research", "compare" -> {
+        val q = a.optString("query", a.optString("q", "")).trim()
+        val urlsRaw = a.optString("urls", "").trim()
+        val url = a.optString("url").trim()
+        val urls = (if (urlsRaw.isNotBlank()) urlsRaw.split('
+', ',', ' ') else emptyList()).map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }.toMutableList()
+        if (url.startsWith("http://") || url.startsWith("https://")) urls.add(0, url)
+        val sb = StringBuilder()
+        if (q.isNotBlank()) {
+          val search = "https://www.google.com/search?q=" + Uri.encode(q)
+          sb.append("Research query: ").append(q).append('
+')
+          sb.append("Search URL: ").append(search).append('
+')
+        }
+        if (urls.isEmpty()) {
+          sb.append("No source URLs provided. Open/search reliable sources, then call web_assist action=research with urls to compare.
+")
+          sb.append("Return format: short summary, source links, key differences, recommended action.")
+          return sb.toString()
+        }
+        val picked = urls.distinct().take(3)
+        picked.forEachIndexed { i, u ->
+          sb.append("
+Source ").append(i + 1).append(": ").append(u).append('
+')
+          sb.append(fetchUrlText(u).take(1800)).append('
+')
+        }
+        sb.append("
+Instruction: give short summary, compare key points, list source links, then suggest best action.")
+        return sb.toString().take(7000)
       }
       else -> "error: unknown web_assist action '$action'"
     }
@@ -711,6 +788,21 @@ object Tools {
     return when (action) {
       "read_settings", "read_all", "read_status" -> SaaraSelfState.snapshot(c, a.optString("section", "all"))
       "read_clipboard" -> SaaraSelfState.readClipboard(c)
+      "daily_briefing", "briefing" -> dailyBriefing(c)
+      "save_call_note" -> {
+        val who = a.optString("name", a.optString("sender", "")).trim()
+        val note = a.optString("text", a.optString("value", "")).trim()
+        val follow = a.optString("instruction", "").trim()
+        if (note.isBlank()) return "error: text (call note/action items) required"
+        val ts = System.currentTimeMillis()
+        val line = "Call note${if (who.isNotBlank()) " ($who)" else ""}: ${note.take(500)}${if (follow.isNotBlank()) " | Follow-up: ${follow.take(200)}" else ""}"
+        Db.get(c).factAdd("call_notes", line, source = "call_assistant")
+        if (follow.isNotBlank()) {
+          val whenMs = ts + 24L*60L*60L*1000L
+          try { Db.get(c).taskAdd(whenMs, "Follow-up${if (who.isNotBlank()) " $who" else ""}: ${follow.take(140)}", 0L) } catch (_: Exception) {}
+        }
+        "Saved call note${if (follow.isNotBlank()) " and follow-up reminder" else ""}."
+      }
 
       "set_session_timeout" -> {
         val sec = a.optInt("seconds", a.optInt("value", -1)).coerceIn(0, 999)
