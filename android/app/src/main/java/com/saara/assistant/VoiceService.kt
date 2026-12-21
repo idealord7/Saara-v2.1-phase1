@@ -705,14 +705,16 @@ class VoiceService : Service() {
     Bus.diag("power", "WS released ($reason)")
   }
 
-  // User-requested: mic gating/privacy blockers removed so Saara hears reliably.
-  private fun bubbleMicGateEnabled(): Boolean = false
+  // User-requested behavior: edge-docked bubble pauses mic; removing bubble turns Saara off.
+  @Volatile private var bubbleDockedMicPaused = false
+  private fun bubbleMicGateEnabled(): Boolean = bubbleDockedMicPaused
 
-  private fun bubbleAllowsMic(): Boolean = true
+  private fun bubbleAllowsMic(): Boolean = !bubbleDockedMicPaused
 
   fun onBubbleStateChanged(present: Boolean, docked: Boolean) {
     val visible = present && !docked
     if (visible) {
+      bubbleDockedMicPaused = false
       // Bubble unhidden/shown on screen: immediately unmute and start active listening.
       if (running && Bus.assistantOn) {
         if (!has(Manifest.permission.RECORD_AUDIO)) {
@@ -733,6 +735,17 @@ class VoiceService : Service() {
           }
         }
       }
+    } else if (present && docked) {
+      // Docked/hidden to edge: mic off (service stays on).
+      bubbleDockedMicPaused = true
+      Bus.diag("bubble", "Bubble docked to edge — mic turned off.")
+      stopIdleWakeEngine(); stopCapture()
+    } else if (!present) {
+      // Bubble removed from screen: Saara off.
+      bubbleDockedMicPaused = false
+      Bus.diag("bubble", "Bubble removed from screen — turning Saara off.")
+      requestFullShutdownFromBubble()
+      return
     }
 
     if (ScreenShareGuard.shouldStopOnBubbleState(visible, Bus.screenOn, System.currentTimeMillis(), screenStartingUntil)) {
@@ -741,13 +754,6 @@ class VoiceService : Service() {
       stopScreen(true, reason)
     } else if (!visible && Bus.screenOn) {
       Bus.diag("screen", "Ignored bubble ${if (!present) "hide" else "dock"} during screen-share startup grace window.")
-    }
-    if (bubbleMicGateEnabled()) {
-      if (!visible) {
-        Bus.diag("bubble", "Bubble ${if (!present) "hidden" else "docked to edge"} — mic paused by Bubble-Visibility Mic Gating.")
-      } else {
-        Bus.diag("bubble", "Bubble visible on screen — mic restored by Bubble-Visibility Mic Gating.")
-      }
     }
     applyFeatureGates("bubble_state:${if (present) "present" else "gone"}:${if (docked) "docked" else "visible"}")
   }
@@ -819,13 +825,18 @@ class VoiceService : Service() {
     Bus.ping()
   }
 
+  @Volatile private var bubbleShutdownRequested = false
+
   fun requestFullShutdownFromBubble() {
-    Bus.diag("ui", "Bubble drag-to-close: terminating Saara.")
+    if (bubbleShutdownRequested) return
+    bubbleShutdownRequested = true
+    Bus.diag("ui", "Bubble removed/close: terminating Saara.")
     try { chatHead?.hide(); chatHead = null } catch (_: Exception) {}
     try { overlay?.hide() } catch (_: Exception) {}
     try { stopScreen(false, "drag_close") } catch (_: Exception) {}
     try { cam?.stop(); cam = null; Bus.camOn = false } catch (_: Exception) {}
     try { BubbleStandbyService.stop(this) } catch (_: Exception) {}
+    try { Bus.running = false; Bus.assistantOn = false } catch (_: Exception) {}
     try {
       val i = Intent(this, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
