@@ -1307,6 +1307,12 @@ class VoiceService : Service() {
       Bus.add("system", "Done: Stopped current task", true)
       resetSessionTimer(); return
     }
+    val isResume = n == "resume" || n == "resume task" || n == "resume last task" || n == "continue task" || n == "continue last task" ||
+      Regex("""\b(resume|continue)\b.*\b(task|work|kaj|kaam)\b""").containsMatchIn(n) || cleaned.contains("আগের কাজ চালু") || cleaned.contains("আগের কাজ continue")
+    if (isResume) {
+      resumeLastTaskFromUi()
+      resetSessionTimer(); return
+    }
     val riskyAsr = riskyAsrConfirmation(cleaned)
     if (riskyAsr != null) {
       Bus.add("saara", riskyAsr, true)
@@ -1992,6 +1998,7 @@ class VoiceService : Service() {
       "FAST DATA ENTRY: for forms, use list_fields and match each user-provided value to the correct field by label/id/hint/type; fill one field at a time, verify, then continue. Use clipboard read/write/copy/paste tools when helpful for speed. " +
       "NO REDUNDANT QUESTIONS: if the user already specified the target (e.g., official portal/site name, consumer IDs, phone number, URL), do not ask which portal/site to use; execute the lookup/navigation immediately. " +
       "END-TO-END EXECUTION LOOP: for multi-step/portal/research tasks, run a bounded loop: read screen/state -> act (tool) -> wait/verify state change -> next step. Do NOT stop after 'Opened Chrome/app'; continue to navigate, enter data, submit/search, read result, and report. If screen share/projection drops or no UI state change happens, report the concrete blocker immediately and fallback to web_assist/search/fetch when possible. " +
+      "PROGRESS UPDATES: for big tasks announce short progress with step numbers like 'Step 1 ...', 'Step 2 ...' so the user can track progress. " +
       "FINAL RESULT FIRST: once results are fetched (or blocked by CAPTCHA/login/OTP/network), report exact per-item status immediately (e.g., per consumer ID: bill amount/due/date/status OR exact blocker). Do not leave the task hanging in 'Thinking'. " +
       "When camera or screen sharing is ON, use live frames to ground exact UI/keyboard coordinates. For on-screen keyboard typing, prefer focused field type/paste; for individual key presses use ui_action tap_key or dump_ui then tap_xy on key bounds. " +
       "SPEED & SELF-HEALING: execute UI actions fast. Prefer direct tap_text/tap_id/tap_key; avoid unnecessary wait/dump_ui unless screen changed or action failed. Use short waits only when loading is visible. If an element/tap fails, do not repeat blindly: try alternate locator (id/text/bounds), scroll, back, reopen, alternate route. Keep going until done; report brief blocker only when genuinely stuck. " +
