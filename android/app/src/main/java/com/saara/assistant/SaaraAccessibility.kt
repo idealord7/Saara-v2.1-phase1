@@ -176,7 +176,7 @@ class SaaraAccessibility : AccessibilityService() {
       val t = (n.text ?: n.contentDescription)?.toString()?.take(80)
       if (!t.isNullOrBlank() || n.isClickable || n.isEditable) {
         val b = bounds(n)
-        a.put(JSONObject().put("t", t ?: "").put("id", n.viewIdResourceName?.substringAfter('/') ?: "")
+        a.put(JSONObject().put("i", count).put("t", t ?: "").put("id", n.viewIdResourceName?.substringAfter('/') ?: "")
           .put("c", n.isClickable).put("e", n.isEditable).put("b", "${b.left},${b.top},${b.right},${b.bottom}"))
         count++
       }

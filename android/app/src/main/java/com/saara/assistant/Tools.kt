@@ -38,7 +38,7 @@ import java.util.concurrent.TimeoutException
 object Tools {
   fun declarations(): JSONArray = JSONArray("""[{"functionDeclarations":[
 {"name":"device_control","description":"Phone controls. action is one of: torch_on, torch_off, volume_up, volume_down, volume_set (level 0-100), open_app (target = app name, e.g. WhatsApp, WhatsApp Business, Instagram, Camera), open_camera, take_photo (opens the camera AND presses the shutter by itself; text = front for a selfie), call (target = contact name or number), answer_call, end_call, reject_call, sms (target + text), read_sms (target optional contact/name/number, limit), read_call_log (target optional, limit), read_contacts (target query optional, limit), wifi_panel, bluetooth_panel. open_app returns the new screen contents. PRE-TASK: before acting, check relevant memory/rules and current device/app context. For direct person actions (call/message/contact lookup), ALWAYS use read_contacts/read_sms/read_call_log or direct device actions rather than relying only on cached memory. Ask once only for destructive/irreversible steps or genuinely unclear targets; clear calls, messages, reads, app opens, taps and typing can proceed.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"target":{"type":"STRING"},"text":{"type":"STRING"},"level":{"type":"NUMBER"},"limit":{"type":"NUMBER"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}},
-{"name":"ui_action","description":"Control screen via accessibility. EVERY op returns new screen. op: dump_ui,dump_small,list_fields,find_text,tap_text,tap_id,tap_xy,tap_key (tap on-screen keyboard key by text/key),double_tap,long_press,type,clear_text,select_all,copy_text,paste,enter,swipe,scroll_down,scroll_up,wait,wait_text,back,home,recents,notifications,shutter,flip_camera. For keyboard typing, prefer type on focused field; for individual key taps use tap_key or dump_ui+tap_xy on key bounds. Try alternate UI paths on failure, but if a result says ACTION_BLOCKED or VOICE_FEEDBACK_REQUIRED or retry limit reached, do NOT retry the same action; explain the issue to the user clearly and ask how to proceed. FORM RULES: for 2+ inputs call list_fields, fill one field at a time, verify target, no bulk dump into one field unless allow_bulk=true. If ambiguous, ask user to clarify.","parameters":{"type":"OBJECT","properties":{"op":{"type":"STRING"},"text":{"type":"STRING"},"id":{"type":"STRING"},"key":{"type":"STRING"},"x":{"type":"NUMBER"},"y":{"type":"NUMBER"},"x2":{"type":"NUMBER"},"y2":{"type":"NUMBER"},"direction":{"type":"STRING"},"ms":{"type":"NUMBER"},"timeout":{"type":"NUMBER"},"replace":{"type":"BOOLEAN"},"field_index":{"type":"NUMBER"},"field_id":{"type":"STRING"},"field_label":{"type":"STRING"},"allow_bulk":{"type":"BOOLEAN"},"confirmed":{"type":"BOOLEAN"}},"required":["op"]}},
+{"name":"ui_action","description":"Control screen via accessibility. EVERY op returns new screen. op: dump_ui,dump_small,list_fields,find_text,tap_text,tap_id,tap_xy,tap_key (tap on-screen keyboard key by text/key),double_tap,long_press,type,clear_text,select_all,copy_text,paste,enter,swipe,scroll_down,scroll_up,wait,wait_text,back,home,recents,notifications,shutter,flip_camera. dump_ui returns numbered targets (i) with bounds for visual grounding; use i/bounds to pick exact element. For keyboard typing, prefer type on focused field; for individual key taps use tap_key or dump_ui+tap_xy on key bounds. Try alternate UI paths on failure, but if a result says ACTION_BLOCKED or VOICE_FEEDBACK_REQUIRED or retry limit reached, do NOT retry the same action; explain the issue to the user clearly and ask how to proceed. FORM RULES: for 2+ inputs call list_fields, fill one field at a time, verify target, no bulk dump into one field unless allow_bulk=true. If ambiguous, ask user to clarify.","parameters":{"type":"OBJECT","properties":{"op":{"type":"STRING"},"text":{"type":"STRING"},"id":{"type":"STRING"},"key":{"type":"STRING"},"x":{"type":"NUMBER"},"y":{"type":"NUMBER"},"x2":{"type":"NUMBER"},"y2":{"type":"NUMBER"},"direction":{"type":"STRING"},"ms":{"type":"NUMBER"},"timeout":{"type":"NUMBER"},"replace":{"type":"BOOLEAN"},"field_index":{"type":"NUMBER"},"field_id":{"type":"STRING"},"field_label":{"type":"STRING"},"allow_bulk":{"type":"BOOLEAN"},"confirmed":{"type":"BOOLEAN"}},"required":["op"]}},
 {"name":"remember","description":"Save a concise user fact for improvement. Store brief, categorized, non-conversational facts; consolidate related details under clear headwords (personal/work/preferences/shop). Prioritize new over stale data and update/remove obsolete facts on correction. Call quietly; do not announce. category = personal | work | preferences | shop | general.","parameters":{"type":"OBJECT","properties":{"fact":{"type":"STRING"},"category":{"type":"STRING"}},"required":["fact"]}},
 {"name":"recall","description":"Search everything you have learned about the user (older than the list in your instructions). query = keywords.","parameters":{"type":"OBJECT","properties":{"query":{"type":"STRING"}},"required":["query"]}},
 {"name":"remember_task","description":"Save which tool steps worked for a repeated mobile task so future attempts improve. goal = the task, method = concise working steps. Never include contacts, messages, ledger data, URLs, or screen text.","parameters":{"type":"OBJECT","properties":{"goal":{"type":"STRING"},"method":{"type":"STRING"}},"required":["goal","method"]}},
@@ -62,7 +62,7 @@ object Tools {
 {"name":"fetch_url","description":"Fetch a public webpage or Google Sheet shared as 'Anyone with the link' and return its readable text.","parameters":{"type":"OBJECT","properties":{"url":{"type":"STRING"}},"required":["url"]}},
 {"name":"web_assist","description":"Web research and guided web task execution. action: fetch (url) to read page, open (url, mode=webview|chrome, title) to open site, save_procedure (title, steps, url) to store reusable steps with dedupe, list_procedures (query), search_hint (query) returns a suggested search URL, research/compare (query, url/urls) fetches sources and returns evidence for short summary + source links + comparison + action suggestion. For unknown portal workflows, research first, save steps, then open in webview/chrome, collect missing user details one at a time, fill fields, and pause for explicit user confirmation before final submit/order/payment.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"urls":{"type":"STRING"},"mode":{"type":"STRING"},"title":{"type":"STRING"},"steps":{"type":"STRING"},"query":{"type":"STRING"},"q":{"type":"STRING"}},"required":["action"]}},
 {"name":"read_saara_self_state","description":"Read Saara's real app settings/state/capabilities. Use for questions like current settings, status, wake phrases, speaker focus, rules, auto-reply toggles, models, chat/session counts. section optional: all|status|settings|permissions|rules|history|models|capabilities.","parameters":{"type":"OBJECT","properties":{"section":{"type":"STRING"}}}},
-{"name":"saara_app_control","description":"Read or control Saara app settings/rules/models/history via voice. Actions: read_settings, read_clipboard, daily_briefing, save_call_note, skill_store_list, skill_store_add, skill_store_get, skill_store_delete, guidance_hint, device_handoff, set_session_timeout, toggle_session_timeout, read_language, set_language, get_companion_mode, set_companion_mode, get_voice_settings, set_mode_voice, list_wake_phrases, add_wake_phrase, remove_wake_phrase, toggle_only_my_voice, toggle_verify_every_input, toggle_bypass_manual_tap, toggle_ignore_media_noise, set_voice_strictness, set_voice_match_threshold, enroll_voice, clear_voice_sample, test_voice_match, toggle_bubble_mic_gate, list_automation_rules, add_automation_rule, edit_automation_rule, delete_automation_rule, toggle_auto_reply_master, toggle_ai_auto_reply, list_reply_rules, add_reply_rule, edit_reply_rule, delete_reply_rule, list_pre_action_rules, add_pre_action_rule, edit_pre_action_rule, delete_pre_action_rule, clear_chat_history, clear_recent_session_state, detect_supported_models, set_model_settings, save_model_settings, clean_duplicates, list_behaviors, start_behavior_recording, stop_behavior_recording, replay_behavior, delete_behavior, get_power_mode, set_power_mode, power_status, acquire_power_lease, release_power_lease. Destructive actions require confirmed=true.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"section":{"type":"STRING"},"value":{"type":"STRING"},"enabled":{"type":"BOOLEAN"},"seconds":{"type":"NUMBER"},"percent":{"type":"NUMBER"},"id":{"type":"NUMBER"},"name":{"type":"STRING"},"text":{"type":"STRING"},"trigger":{"type":"STRING"},"condition":{"type":"STRING"},"ruleAction":{"type":"STRING"},"cooldownMs":{"type":"NUMBER"},"apps":{"type":"STRING"},"senders":{"type":"STRING"},"blockedSenders":{"type":"STRING"},"chatType":{"type":"STRING"},"keywords":{"type":"STRING"},"quietStart":{"type":"STRING"},"quietEnd":{"type":"STRING"},"screenOffOnly":{"type":"BOOLEAN"},"mode":{"type":"STRING"},"instruction":{"type":"STRING"},"replyData":{"type":"STRING"},"vipSenders":{"type":"STRING"},"muteSenders":{"type":"STRING"},"primaryModel":{"type":"STRING"},"fallbackModels":{"type":"STRING"},"autoReplyModel":{"type":"STRING"},"visionModel":{"type":"STRING"},"complexModel":{"type":"STRING"},"autoFallback":{"type":"BOOLEAN"},"smartSelection":{"type":"BOOLEAN"},"retryCount":{"type":"NUMBER"},"retryDelayMs":{"type":"NUMBER"},"capability":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}}
+{"name":"saara_app_control","description":"Read or control Saara app settings/rules/models/history via voice. Actions: read_settings, read_clipboard, daily_briefing, export_action_audit, save_call_note, skill_store_list, skill_store_add, skill_store_get, skill_store_delete, guidance_hint, device_handoff, set_session_timeout, toggle_session_timeout, read_language, set_language, get_companion_mode, set_companion_mode, get_voice_settings, set_mode_voice, list_wake_phrases, add_wake_phrase, remove_wake_phrase, toggle_only_my_voice, toggle_verify_every_input, toggle_bypass_manual_tap, toggle_ignore_media_noise, set_voice_strictness, set_voice_match_threshold, enroll_voice, clear_voice_sample, test_voice_match, toggle_bubble_mic_gate, list_automation_rules, add_automation_rule, edit_automation_rule, delete_automation_rule, toggle_auto_reply_master, toggle_ai_auto_reply, list_reply_rules, add_reply_rule, edit_reply_rule, delete_reply_rule, list_pre_action_rules, add_pre_action_rule, edit_pre_action_rule, delete_pre_action_rule, clear_chat_history, clear_recent_session_state, detect_supported_models, set_model_settings, save_model_settings, clean_duplicates, list_behaviors, start_behavior_recording, stop_behavior_recording, replay_behavior, delete_behavior, get_power_mode, set_power_mode, power_status, acquire_power_lease, release_power_lease. Destructive actions require confirmed=true.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"section":{"type":"STRING"},"value":{"type":"STRING"},"enabled":{"type":"BOOLEAN"},"seconds":{"type":"NUMBER"},"percent":{"type":"NUMBER"},"id":{"type":"NUMBER"},"name":{"type":"STRING"},"text":{"type":"STRING"},"trigger":{"type":"STRING"},"condition":{"type":"STRING"},"ruleAction":{"type":"STRING"},"cooldownMs":{"type":"NUMBER"},"apps":{"type":"STRING"},"senders":{"type":"STRING"},"blockedSenders":{"type":"STRING"},"chatType":{"type":"STRING"},"keywords":{"type":"STRING"},"quietStart":{"type":"STRING"},"quietEnd":{"type":"STRING"},"screenOffOnly":{"type":"BOOLEAN"},"mode":{"type":"STRING"},"instruction":{"type":"STRING"},"replyData":{"type":"STRING"},"vipSenders":{"type":"STRING"},"muteSenders":{"type":"STRING"},"primaryModel":{"type":"STRING"},"fallbackModels":{"type":"STRING"},"autoReplyModel":{"type":"STRING"},"visionModel":{"type":"STRING"},"complexModel":{"type":"STRING"},"autoFallback":{"type":"BOOLEAN"},"smartSelection":{"type":"BOOLEAN"},"retryCount":{"type":"NUMBER"},"retryDelayMs":{"type":"NUMBER"},"capability":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}}
 ]}]""")
 
   fun shopReport(c: Context, item: String): String {
@@ -374,7 +374,57 @@ object Tools {
     if (Prefs.on(c, "f_post_verify", true) && name in setOf("ui_action","device_control","send_direct_message","reply_notification","request_screen_share","stop_screen_share")) {
       try { PostTaskVerifier.verify(c, Bus.lastUser, name, a.toString(), finalResult, ok) } catch (_: Exception) {}
     }
+    try { auditAction(c, name, a, finalResult, ok) } catch (_: Exception) {}
     return finalResult
+  }
+
+  private fun redactAudit(s: String): String {
+    var out = s
+    out = out.replace(Regex("(?i)(api[_-]?key|token|password|pin|otp|cvv|secret)\s*[:=]\s*[^\s,;]+"), "$1=[REDACTED]")
+    out = out.replace(Regex("\b\d{4,8}\b"), "[REDACTED_NUM]")
+    return out
+  }
+
+  private fun auditAction(c: Context, name: String, a: JSONObject, result: String, ok: Boolean) {
+    val skip = setOf("remember", "recall", "read_saara_self_state")
+    if (name in skip) return
+    val ts = System.currentTimeMillis()
+    val args = redactAudit(a.toString()).take(500)
+    val res = redactAudit(result).take(500)
+    val line = JSONObject().put("ts", ts).put("ok", ok).put("tool", name).put("args", args).put("result", res).toString()
+    val p = Prefs.plain(c)
+    val key = "action_audit_v1"
+    val arr = try { org.json.JSONArray(p.getString(key, "[]")) } catch (_: Exception) { org.json.JSONArray() }
+    arr.put(line)
+    val outArr = org.json.JSONArray()
+    val start = (arr.length() - 120).coerceAtLeast(0)
+    for (i in start until arr.length()) outArr.put(arr.opt(i))
+    p.edit().putString(key, outArr.toString()).apply()
+    try { Db.get(c).usage("audit", name) } catch (_: Exception) {}
+  }
+
+  fun exportAuditPublic(c: Context, limit: Int = 80): String = exportAudit(c, limit)
+
+  private fun exportAudit(c: Context, limit: Int = 80): String {
+    val p = Prefs.plain(c)
+    val arr = try { org.json.JSONArray(p.getString("action_audit_v1", "[]")) } catch (_: Exception) { org.json.JSONArray() }
+    if (arr.length() == 0) return "No action audit entries yet."
+    val sb = StringBuilder("Saara Action Audit (redacted)
+")
+    val start = (arr.length() - limit.coerceIn(1, 120)).coerceAtLeast(0)
+    for (i in start until arr.length()) {
+      val raw = arr.optString(i)
+      val o = try { JSONObject(raw) } catch (_: Exception) { null }
+      if (o == null) { sb.append("- ").append(raw.take(200)).append('
+'); continue }
+      val ts = java.text.SimpleDateFormat("dd MMM HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(o.optLong("ts")))
+      sb.append("- [").append(ts).append("] ").append(if (o.optBoolean("ok")) "OK" else "FAIL")
+        .append(" ").append(o.optString("tool"))
+        .append(" | args=").append(o.optString("args").take(160))
+        .append(" | result=").append(o.optString("result").take(180)).append('
+')
+    }
+    return sb.toString().take(8000)
   }
 
   /** Tool output that may be returned to Gemini. Sensitive local DB contents are limited/redacted. */
@@ -781,6 +831,7 @@ object Tools {
       "read_settings", "read_all", "read_status" -> SaaraSelfState.snapshot(c, a.optString("section", "all"))
       "read_clipboard" -> SaaraSelfState.readClipboard(c)
       "daily_briefing", "briefing" -> dailyBriefing(c)
+      "export_action_audit", "action_audit" -> exportAudit(c, a.optInt("limit", 80))
       "save_call_note" -> {
         val who = a.optString("name", a.optString("sender", "")).trim()
         val note = a.optString("text", a.optString("value", "")).trim()

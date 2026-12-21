@@ -75,7 +75,7 @@ class MainActivity : AppCompatActivity() {
   private var settingsSearchQuery = ""
   private var settingsCategory = "All"
   private var wakePhrasesCollapsed = true
-  private val settingsCategoryOrder = listOf("All", "Features", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion")
+  private val settingsCategoryOrder = listOf("All", "Features", "Task Graph & Audit", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion")
   private val settingsCategoryChips = LinkedHashMap<String, TextView>()
   private val shown = HashMap<Long, TextView>()
   private var lastId = 0L
@@ -1615,6 +1615,37 @@ ${ref.take(12000)}"""
           box.addView(body)
           c.addView(box)
         }
+      }
+    ))
+
+    // ---- TASK GRAPH & AUDIT ----
+    addCategory("Task Graph & Audit", "Task Graph & Audit", "Task progress, resume state, and action audit trail.", listOf(
+      arrayOf("task graph resume audit trail action log timeline steps blocker", "task", "resume", "audit", "steps") to { r ->
+        val c = card(r)
+        c.addView(tv("Task Graph / Resume", 16f, bold = true))
+        c.addView(tv("Current/last task run state (local). Use Resume from bubble or say 'resume last task'.", 12f, SUB))
+        val status = tv("", 12f, TXT)
+        fun refresh() {
+          val run = TaskRunStore.get(this)
+          val audit = try { org.json.JSONArray(Prefs.plain(this).getString("action_audit_v1", "[]")).length() } catch (_: Exception) { 0 }
+          status.text = if (run.goal.isBlank()) "No task saved.\nAudit entries: $audit" else
+            "Goal: ${run.goal.take(180)}\nStatus: ${run.status}\nStep: ${run.step}${if (run.totalSteps>0) "/${run.totalSteps}" else ""}\nLast tool: ${run.lastTool}\nLast step: ${run.lastStep.take(140)}\nBlocker: ${run.blocker.ifBlank { "none" }.take(140)}\nLast screen: ${run.lastScreen.take(140)}\nAudit entries: $audit"
+        }
+        refresh()
+        c.addView(status)
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+        row.addView(btn("Refresh", SURF2) { refresh() }, LinearLayout.LayoutParams(0,-2,1f).apply { rightMargin = dp(8) })
+        row.addView(btn("Export Audit", SURF2) {
+          val txt = Tools.exportAuditPublic(this)
+          val sv = ScrollView(this); val tvv = tv(txt, 11f, TXT); tvv.setPadding(dp(16),dp(12),dp(16),dp(12)); sv.addView(tvv)
+          AlertDialog.Builder(this).setTitle("Action Audit (redacted)").setView(sv).setPositiveButton("Close", null)
+            .setNeutralButton("Copy") { _, _ -> val cm = getSystemService(android.content.ClipboardManager::class.java); cm.setPrimaryClip(android.content.ClipData.newPlainText("Saara audit", txt)); toast("Audit copied") }
+            .show()
+        }, LinearLayout.LayoutParams(0,-2,1f))
+        c.addView(row, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
+        c.addView(btn("Clear Audit Log", SURF2) {
+          Prefs.plain(this).edit().putString("action_audit_v1", "[]").apply(); refresh(); toast("Audit log cleared")
+        }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
       }
     ))
 
