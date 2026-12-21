@@ -1871,7 +1871,9 @@ class VoiceService : Service() {
       stopScreen(false, "start_failed")
       return
     }
-    screenStartingUntil = 0L
+    // Keep a short grace window after successful start so bubble dock/hide callbacks
+    // triggered by the permission flow don't immediately stop the new projection.
+    screenStartingUntil = System.currentTimeMillis() + 2500L
     Bus.add("system", if (auto) "Done: Screen sharing on for this task" else "Done: Screen sharing on", true)
     Bus.diag("screen", "Live screen frames are being sent to Gemini.")
     if (auto) armScreenAuto(300_000L)
