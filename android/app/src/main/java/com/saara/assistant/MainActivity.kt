@@ -75,7 +75,7 @@ class MainActivity : AppCompatActivity() {
   private var settingsSearchQuery = ""
   private var settingsCategory = "All"
   private var wakePhrasesCollapsed = true
-  private val settingsCategoryOrder = listOf("All", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion")
+  private val settingsCategoryOrder = listOf("All", "Features", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion")
   private val settingsCategoryChips = LinkedHashMap<String, TextView>()
   private val shown = HashMap<Long, TextView>()
   private var lastId = 0L
@@ -1526,6 +1526,95 @@ ${ref.take(12000)}"""
         rowScr.addView(btn("Summarize screen", SURF2) { if (Bus.running) startActivity(Intent(this, ScreenAskActivity::class.java).putExtra("mode","capture").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) else toast("Start Saara first") }, LinearLayout.LayoutParams(0,-2,1f).apply { rightMargin = dp(8) })
         rowScr.addView(btn("OCR / Autofill extract", SURF2) { if (Bus.running) startActivity(Intent(this, ScreenAskActivity::class.java).putExtra("mode","ocr").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) else toast("Start Saara first") }, LinearLayout.LayoutParams(0,-2,1f))
         scr.addView(rowScr)
+      }
+    ))
+
+    // ---- FEATURES (catalog) ----
+    addCategory("Features", "Features", "Saara app-er sob features ek jaygay. Tap kore group expand/collapse korun.", listOf(
+      arrayOf("features list all capabilities catalog what saara can do", "features", "catalog", "capabilities") to { r ->
+        val c = card(r)
+        c.addView(tv("All Features", 16f, bold = true))
+        c.addView(tv("Click a group to see features. Future features can be added here as new groups/items.", 12f, SUB))
+
+        val groups = listOf(
+          Triple("🎙️", "Voice & Live Assistant", listOf(
+            "Live voice conversation" to "Gemini Live voice mode, wake phrase, mute/unmute, interrupt/barge-in.",
+            "Wake word + always-ready mode" to "Wake phrase detection and background listening when enabled.",
+            "Resume last task" to "Bubble ▶ button or say 'resume last task' to continue unfinished work.",
+            "Voice language control" to "Bangla/Hindi/English/Hinglish priority and voice settings."
+          )),
+          Triple("🖥️", "Screen & UI Automation", listOf(
+            "Screen understanding" to "Reads UI via Accessibility and screen share; finds text/buttons/fields.",
+            "Fast UI actions" to "Tap/type/scroll/swipe/back/home with self-healing retries.",
+            "Smart form autofill" to "Maps user-given data to correct fields and fills step-by-step.",
+            "Clipboard read/write" to "Copy/paste helpers for faster data entry.",
+            "OCR / ScreenAsk" to "Summarize screen or extract structured fields from current screen."
+          )),
+          Triple("🧠", "AI Brain & Models", listOf(
+            "Dual Brain (A/B)" to "Two Gemini keys with failover/peer review support.",
+            "Model routing/fallback" to "Task-aware model selection and auto fallback on 503/429/timeout.",
+            "Best-effort execution" to "Continues with available context; asks only on concrete blockers."
+          )),
+          Triple("🌐", "Web, Research & Learning", listOf(
+            "Web assist" to "Open/fetch/search/save web procedures for portal workflows.",
+            "Auto research/compare" to "Research query/URLs with summary, source links, differences, action suggestion.",
+            "Guide learning" to "Learn from links/files/images/videos and save reusable guides.",
+            "Skill/Playbook store (no-code)" to "Save/list/get/delete custom skills/playbooks."
+          )),
+          Triple("📋", "Productivity & Personal Assistant", listOf(
+            "Daily briefing" to "Summary of pending tasks/session/reminders/chat context with action suggestions.",
+            "Tasks & reminders" to "Create/list/manage tasks and reminders.",
+            "Call notes + follow-up" to "Save call notes/action items and create follow-up reminder.",
+            "Memory" to "Save/recall facts, notes, preferences, and task context."
+          )),
+          Triple("👁️", "Camera, Vision & Guidance", listOf(
+            "Camera Vision" to "Describe/analyze photos/screens, face remember (consent/local), invoice/day-book help.",
+            "Guidance hints" to "Step guidance/status hints during tasks (AR-guidance foundation).",
+            "Screen share" to "Live screen sharing for guided UI tasks."
+          )),
+          Triple("🤖", "Automation & Communication", listOf(
+            "Notification auto-reply" to "Rule/AI based replies with safety controls.",
+            "Automation rules" to "Trigger-condition-action automations.",
+            "Calls/SMS/app actions" to "Device actions with confirmation gates where needed."
+          )),
+          Triple("🔒", "Safety & Privacy", listOf(
+            "Payment/sensitive gate" to "Default OFF, explicit per-action confirmation, no silent approval.",
+            "Secret protection" to "No PIN/OTP/password/biometric capture or bypass.",
+            "Secure screen handling" to "FLAG_SECURE/restricted screens pause for manual control."
+          )),
+          Triple("🚀", "Advanced / Future", listOf(
+            "Device handoff (foundation)" to "Copy task handoff package for PC/browser agent workflow.",
+            "More coming" to "New features will appear in this tab automatically as they are added."
+          ))
+        )
+
+        groups.forEach { g ->
+          val emoji = g.first; val gTitle = g.second; val items = g.third
+          val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
+          val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(10)); background = bg(SURF2, 14)
+          }
+          val title = tv("$emoji  $gTitle (${items.size})", 14f, TXT, true)
+          val arrow = tv("▸", 16f, SUB, true)
+          header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+          header.addView(arrow)
+          val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(10), dp(8), dp(10), dp(4)) }
+          items.forEach { item ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
+            row.addView(tv("• ${item.first}", 13f, TXT, true))
+            row.addView(tv(item.second, 12f, SUB))
+            body.addView(row)
+          }
+          header.setOnClickListener {
+            val open = body.visibility != View.VISIBLE
+            body.visibility = if (open) View.VISIBLE else View.GONE
+            arrow.text = if (open) "▾" else "▸"
+          }
+          box.addView(header)
+          box.addView(body)
+          c.addView(box)
+        }
       }
     ))
 
