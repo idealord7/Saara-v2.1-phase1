@@ -70,10 +70,20 @@ class SaaraAccessibility : AccessibilityService() {
       "find_text" -> {
         val t = m.optString("text").trim()
         if (t.isBlank()) return "error: text is required"
-        val n = nodeForText(t) ?: return "not found: '$t'. Try dump_ui/list_fields or scroll."
+        val n = nodeForText(t) ?: run {
+          // dynamic scroll-to-find
+          repeat(3) { if (!scrollNode(true)) return@repeat; sleep(120); nodeForText(t)?.let { return@run it } }
+          null
+        }
+        if (n == null) return "not found: '$t' after scroll-to-find. Try dump_ui/list_fields or alternate label."
         val b = bounds(n)
         val id = n.viewIdResourceName?.substringAfter('/') ?: ""
         return "found '$t' id='${id.ifBlank { "-" }}' bounds=${b.left},${b.top},${b.right},${b.bottom} center=${b.centerX()},${b.centerY()} clickable=${n.isClickable} editable=${n.isEditable}. Screen now: " + dump(1800)
+      }
+      "dismiss_popup" -> {
+        val keys = listOf("Allow", "While using the app", "Only this time", "OK", "Ok", "Got it", "Close", "Dismiss", "Not now", "No thanks", "Cancel", "Accept", "I agree", "Continue")
+        for (k in keys) { if (tapTextSmart(k)) return settled("dismissed popup via '$k'") }
+        return "no common popup button found. Screen now: " + dump(2500)
       }
       "tap_text" -> {
         val t = m.optString("text")
@@ -494,6 +504,18 @@ class SaaraAccessibility : AccessibilityService() {
     repeat(2) { attempt ->
       if (tapSmart(t)) return true
       if (attempt == 0) sleep(150)
+    }
+    // dynamic scroll-to-find
+    repeat(3) {
+      if (tapSmart(t)) return true
+      val n = nodeForText(t)
+      if (n != null) {
+        if (clickNode(n)) return true
+        val id = n.viewIdResourceName?.substringAfter('/') ?: ""
+        if (id.isNotBlank() && tapId(id)) return true
+      }
+      if (!scrollNode(true)) return@repeat
+      sleep(120)
     }
     val n = nodeForText(t) ?: return false
     if (clickNode(n)) return true
