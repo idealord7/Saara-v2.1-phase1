@@ -36,9 +36,22 @@ import java.util.concurrent.atomic.AtomicInteger
 class MainActivity : AppCompatActivity() {
   companion object { @Volatile var visible = false; private const val ASSISTANT_START_ACTION = "custom.actions.intent.START_SAARA"; private const val SAARA_SCHEME = "saara"; private const val SAARA_DEEP_LINK_HOST = "start"; private const val ASSISTANT_COMMAND = "saara_command" }
 
-  private val BG = 0xFF131314.toInt(); private val SURF = 0xFF1E1F20.toInt(); private val SURF2 = 0xFF2A2C2E.toInt()
-  private val TXT = 0xFFE3E3E3.toInt(); private val SUB = 0xFF9AA0A6.toInt(); private val ACC = 0xFF4FA3F7.toInt(); private val ACC2 = 0xFF1A73E8.toInt()
-  private val GOOD = 0xFF81C995.toInt(); private val WARN = 0xFFFDD663.toInt(); private val BAD = 0xFFF28B82.toInt()
+  private var BG = 0xFF131314.toInt(); private var SURF = 0xFF1E1F20.toInt(); private var SURF2 = 0xFF2A2C2E.toInt()
+  private var TXT = 0xFFE3E3E3.toInt(); private var SUB = 0xFF9AA0A6.toInt(); private var ACC = 0xFF4FA3F7.toInt(); private var ACC2 = 0xFF1A73E8.toInt()
+  private var GOOD = 0xFF81C995.toInt(); private var WARN = 0xFFFDD663.toInt(); private var BAD = 0xFFF28B82.toInt(); private var LINE = 0xFF3C4043.toInt()
+
+  private fun applyTheme() {
+    val light = Prefs.plain(this).getString("ui_theme", "dark") == "light"
+    if (light) {
+      BG = 0xFFF4F6FB.toInt(); SURF = 0xFFFFFFFF.toInt(); SURF2 = 0xFFEAEFF7.toInt()
+      TXT = 0xFF1F2937.toInt(); SUB = 0xFF6B7280.toInt(); ACC = 0xFF4F7DF3.toInt(); ACC2 = 0xFF3B6FE0.toInt()
+      GOOD = 0xFF2E7D5B.toInt(); WARN = 0xFFB7791F.toInt(); BAD = 0xFFD9534F.toInt(); LINE = 0xFFD7DEEA.toInt()
+    } else {
+      BG = 0xFF131314.toInt(); SURF = 0xFF1E1F20.toInt(); SURF2 = 0xFF2A2C2E.toInt()
+      TXT = 0xFFE3E3E3.toInt(); SUB = 0xFF9AA0A6.toInt(); ACC = 0xFF4FA3F7.toInt(); ACC2 = 0xFF1A73E8.toInt()
+      GOOD = 0xFF81C995.toInt(); WARN = 0xFFFDD663.toInt(); BAD = 0xFFF28B82.toInt(); LINE = 0xFF3C4043.toInt()
+    }
+  }
 
   private val updaters = ArrayList<() -> Unit>()
   private val settingsUpdaters = ArrayList<() -> Unit>()
@@ -47,6 +60,8 @@ class MainActivity : AppCompatActivity() {
   private var curTab = 0
   private lateinit var statusTv: TextView
   private lateinit var startBtn: TextView
+  private var drawerView: View? = null
+  private var drawerScrim: View? = null
   private lateinit var chatList: LinearLayout
   private lateinit var chatScroll: ScrollView
   private lateinit var emptyView: View
@@ -75,7 +90,7 @@ class MainActivity : AppCompatActivity() {
   private var settingsSearchQuery = ""
   private var settingsCategory = "All"
   private var wakePhrasesCollapsed = true
-  private val settingsCategoryOrder = listOf("All", "Features", "Task Graph & Audit", "App UI Rules", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion")
+  private val settingsCategoryOrder = listOf("All", "Features", "Task Graph & Audit", "App UI Rules", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion", "Appearance")
   private val settingsCategoryChips = LinkedHashMap<String, TextView>()
   private val shown = HashMap<Long, TextView>()
   private var lastId = 0L
@@ -251,12 +266,15 @@ class MainActivity : AppCompatActivity() {
   private fun onCreateInner(b: Bundle?) {
     try {
       Bus.init(this); migrateFacts(this)
+      applyTheme()
       window.statusBarColor = BG; window.navigationBarColor = SURF
       val root = LinearLayout(this); root.orientation = LinearLayout.VERTICAL; root.setBackgroundColor(BG)
-      setContentView(root)
 
-    // top bar: logo, name + status, start/stop
+    // top bar: menu, logo, name + status, start/stop
     val top = LinearLayout(this); top.gravity = Gravity.CENTER_VERTICAL; top.setPadding(dp(16), dp(34), dp(16), dp(8))
+    val menuBtn = tv("☰", 22f, TXT, true); menuBtn.setPadding(dp(4), dp(4), dp(12), dp(4))
+    menuBtn.setOnClickListener { toggleDrawer(true) }
+    top.addView(menuBtn)
     val logo = ImageView(this); logo.setImageResource(R.drawable.logo_symbol); logo.scaleType = ImageView.ScaleType.CENTER_CROP
     logo.background = bg(0xFFF8FAF9.toInt(), 20); logo.clipToOutline = true
     top.addView(logo, LinearLayout.LayoutParams(dp(40), dp(40)))
@@ -284,6 +302,23 @@ class MainActivity : AppCompatActivity() {
     }
     root.addView(nav)
     select(0)
+
+    // simple drawer overlay
+    val scrim = View(this).apply { setBackgroundColor(0x88000000.toInt()); visibility = View.GONE; setOnClickListener { toggleDrawer(false) } }
+    val drawer = ScrollView(this).apply { setBackgroundColor(SURF); visibility = View.GONE; isClickable = true }
+    val drawerContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(40), dp(16), dp(24)) }
+    drawer.addView(drawerContent)
+    buildDrawerContent(drawerContent)
+    val overlay = FrameLayout(this)
+    overlay.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+    val dw = (resources.displayMetrics.widthPixels * 0.82f).toInt().coerceAtMost(dp(340))
+    overlay.addView(drawer, FrameLayout.LayoutParams(dw, -1))
+    (root.parent as? android.view.ViewGroup)?.removeView(root)
+    val shell = FrameLayout(this)
+    shell.addView(root, FrameLayout.LayoutParams(-1, -1))
+    shell.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+    setContentView(shell)
+    drawerView = drawer; drawerScrim = scrim
     } catch (t: Throwable) {
       Crash.save(this, t, "MainActivity.onCreateInner")
       try { android.app.AlertDialog.Builder(this).setTitle("Saara startup error").setMessage(t.stackTraceToString().take(2000)).setPositiveButton("OK", null).show() } catch (_: Exception) {}
@@ -314,6 +349,65 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Diagnostics copied", Toast.LENGTH_SHORT).show()
       }
       .show()
+  }
+
+  private fun toggleDrawer(show: Boolean) {
+    drawerView?.visibility = if (show) View.VISIBLE else View.GONE
+    drawerScrim?.visibility = if (show) View.VISIBLE else View.GONE
+  }
+
+  private fun drawerSection(parent: LinearLayout, title: String) {
+    parent.addView(tv(title, 11f, SUB, true).apply { setPadding(0, dp(10), 0, dp(6)) })
+  }
+  private fun drawerRow(parent: LinearLayout, icon: String, title: String, sub: String, onClick: () -> Unit) {
+    val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = bg(SURF2, 14); setPadding(dp(12), dp(10), dp(12), dp(10)) }
+    row.addView(tv(icon, 18f), LinearLayout.LayoutParams(dp(28), -2))
+    val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    col.addView(tv(title, 14f, TXT, true))
+    col.addView(tv(sub, 11f, SUB))
+    row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+    row.addView(tv("›", 18f, SUB))
+    row.setOnClickListener { toggleDrawer(false); onClick() }
+    val lp = LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = dp(8)
+    parent.addView(row, lp)
+  }
+
+  private fun buildDrawerContent(parent: LinearLayout) {
+    val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    val logo = ImageView(this); logo.setImageResource(R.drawable.logo_symbol); logo.scaleType = ImageView.ScaleType.CENTER_CROP
+    logo.background = bg(0xFFF8FAF9.toInt(), 20); logo.clipToOutline = true
+    head.addView(logo, LinearLayout.LayoutParams(dp(44), dp(44)))
+    val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12),0,0,0) }
+    col.addView(tv("Saara Assistant", 18f, TXT, true))
+    col.addView(tv(if (Bus.assistantOn) "Online • Ready" else "Offline", 12f, if (Bus.assistantOn) GOOD else SUB))
+    head.addView(col, LinearLayout.LayoutParams(0,-2,1f))
+    val bell = tv("🔔", 18f); bell.setPadding(dp(8), dp(8), dp(8), dp(8)); bell.setOnClickListener { toggleDrawer(false); showDiagnosticsDialog() }
+    head.addView(bell)
+    parent.addView(head)
+    parent.addView(View(this).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(12); bottomMargin = dp(8) })
+
+    drawerSection(parent, "QUICK ACTIONS")
+    drawerRow(parent, "🧾", "Terminal / Logs", "Diagnostics and runtime logs", { showDiagnosticsDialog() })
+    drawerRow(parent, "🎮", "UI & Game Lab", "Gestures, hit-map, markers, UI actions", { openSettingsCategory("Screen & Automation") })
+    drawerRow(parent, "🌐", "Browser / Web", "Web assist, research, guides", { openSettingsCategory("Features"); Bus.add("system","Use chat: web_assist / research / open URL for browser tasks.", true) })
+    drawerRow(parent, "♿", "Accessibility", "Open accessibility service settings", { try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) { toast("Accessibility settings unavailable") } })
+
+    drawerSection(parent, "SYSTEM")
+    drawerRow(parent, "⚙️", "Settings", "All grouped settings", { select(3) })
+    drawerRow(parent, "🛡️", "Saara Rules & Safety", "Per-app rules, payment/sensitive gates", { openSettingsCategory("App UI Rules") })
+    drawerRow(parent, "📱", "Device / Sync", "Permissions, power, keep-alive", { openSettingsCategory("Permissions & Access") })
+
+    drawerSection(parent, "MORE")
+    drawerRow(parent, "🔒", "Privacy", "Data, safety, permissions", { openSettingsCategory("Permissions & Access") })
+    drawerRow(parent, "ℹ️", "About", "Version and app info", { openSettingsCategory("Memory & Data") })
+    drawerRow(parent, "🩺", "Diagnostics", "Health check and debug", { showDiagnosticsDialog() })
+  }
+
+  private fun openSettingsCategory(cat: String) {
+    settingsCategory = cat
+    select(3)
+    paintSettingsCategoryChips()
+    rebuildSettings(force = true, keepScroll = false)
   }
 
   private fun buildChat(): View {
@@ -1534,6 +1628,39 @@ ${ref.take(12000)}"""
       }
     ))
 
+    // ---- APPEARANCE ----
+    addCategory("Appearance", "Appearance", "Theme and layout style.", listOf(
+      arrayOf("theme dark light appearance maya style layout", "theme", "dark", "light", "appearance") to { r ->
+        val c = card(r)
+        c.addView(tv("Theme", 16f, bold = true))
+        c.addView(tv("Dark keeps Saara's obsidian look. Light uses a soft cool-ice/lavender Maya-inspired look.", 12f, SUB))
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+        fun paintTheme() {
+          val cur = Prefs.plain(this).getString("ui_theme", "dark") ?: "dark"
+          for (i in 0 until row.childCount) {
+            val b = row.getChildAt(i) as? TextView ?: continue
+            val key = b.tag as? String ?: continue
+            val sel = key == cur
+            b.background = bg(if (sel) ACC2 else SURF2, 18)
+            b.setTextColor(if (sel) Color.WHITE else TXT)
+          }
+        }
+        listOf("dark" to "Dark", "light" to "Light").forEach { (k, label) ->
+          val b = chip(label) {
+            Prefs.plain(this).edit().putString("ui_theme", k).apply()
+            toast("Theme: $label (reopening screen)")
+            recreate()
+          }
+          b.tag = k
+          val lp = LinearLayout.LayoutParams(0, -2, 1f); lp.rightMargin = dp(8)
+          row.addView(b, lp)
+        }
+        (row.getChildAt(row.childCount - 1)?.layoutParams as? LinearLayout.LayoutParams)?.rightMargin = 0
+        c.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        addSettingsUpdater { paintTheme() }
+      }
+    ))
+
     // ---- FEATURES (catalog) ----
     addCategory("Features", "Features", "Saara app-er sob features ek jaygay. Tap kore group expand/collapse korun.", listOf(
       arrayOf("features list all capabilities catalog what saara can do", "features", "catalog", "capabilities") to { r ->
@@ -2688,6 +2815,48 @@ ${text.take(12000)}"""
     return parts.any { it?.lowercase(Locale.getDefault())?.contains(q) == true }
   }
 
+  private fun settingsHubMeta(cat: String): Pair<String,String> = when (cat) {
+    "Features" -> "✨" to "All Saara features catalog"
+    "Task Graph & Audit" -> "📊" to "Task state, action audit, export"
+    "App UI Rules" -> "🛡️" to "Per-app allow/block UI automation rules"
+    "Permissions & Access" -> "🔐" to "Permissions, accessibility, overlay, contacts"
+    "AI & Models" -> "🧠" to "Brain keys, models, routing, status"
+    "Voice & Wake" -> "🎙️" to "Wake, mic, language, call voice controls"
+    "Screen & Automation" -> "🖥️" to "Screen share, gestures, markers, OCR"
+    "Auto-Reply & Rules" -> "🤖" to "Auto-reply, automation, rules"
+    "Memory & Data" -> "💾" to "Memory, guides, backup, diagnostics"
+    "Power & Battery" -> "🔋" to "Power modes and service gates"
+    "Persona & Companion" -> "💬" to "Persona, language style, companion mode"
+    "Appearance" -> "🎨" to "Dark/Light theme and layout style"
+    else -> "⚙️" to "Settings"
+  }
+
+  private fun buildSettingsHub(content: LinearLayout) {
+    val c = card(content)
+    c.addView(tv("SETTINGS", 12f, SUB, true))
+    c.addView(tv("Manage your Saara setup", 20f, TXT, true))
+    c.addView(tv("Grouped settings with clean sub-screens. Use search to jump to any option.", 12f, SUB))
+    settingsCategoryOrder.filter { it != "All" }.forEach { cat ->
+      val (icon, sub) = settingsHubMeta(cat)
+      val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, dp(12)) }
+      val badge = tv(icon, 16f); badge.gravity = Gravity.CENTER; badge.background = bg(SURF2, 12); badge.setPadding(dp(8), dp(6), dp(8), dp(6))
+      row.addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)))
+      val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12),0,0,0) }
+      col.addView(tv(cat, 15f, TXT, true))
+      col.addView(tv(sub, 12f, SUB))
+      row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+      row.addView(tv("›", 20f, SUB))
+      row.setOnClickListener {
+        settingsCategory = cat
+        paintSettingsCategoryChips()
+        rebuildSettings(force = true, keepScroll = false)
+      }
+      c.addView(row)
+      val line = View(this); line.setBackgroundColor(LINE)
+      c.addView(line, LinearLayout.LayoutParams(-1, dp(1)))
+    }
+  }
+
   private fun rebuildSettings(force: Boolean = false, keepScroll: Boolean = true) {
     val now = SystemClock.elapsedRealtime()
     if (!force && now - lastSettingsRebuild < 1200L) return
@@ -2697,14 +2866,22 @@ ${text.take(12000)}"""
     updaters.removeAll { settingsUpdaters.contains(it) }
     settingsUpdaters.clear()
     content.removeAllViews()
-    addFeatures(content)
-    if (settingsSearchQuery.isNotBlank() || settingsCategory != "All") {
-      var hasVisible = false
-      for (i in 0 until content.childCount) if (content.getChildAt(i).visibility == View.VISIBLE) { hasVisible = true; break }
-      if (!hasVisible) {
-        val c = card(content)
-        c.addView(tv("No settings found", 16f, bold = true))
-        c.addView(tv("Try a different search or category filter.", 13f, SUB))
+    if (settingsSearchQuery.isBlank() && settingsCategory == "All") {
+      buildSettingsHub(content)
+    } else {
+      if (settingsCategory != "All" && settingsSearchQuery.isBlank()) {
+        val back = btn("← All Settings", SURF2) { settingsCategory = "All"; paintSettingsCategoryChips(); rebuildSettings(force = true, keepScroll = false) }
+        content.addView(back, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) })
+      }
+      addFeatures(content)
+      if (settingsSearchQuery.isNotBlank() || settingsCategory != "All") {
+        var hasVisible = false
+        for (i in 0 until content.childCount) if (content.getChildAt(i).visibility == View.VISIBLE) { hasVisible = true; break }
+        if (!hasVisible) {
+          val c = card(content)
+          c.addView(tv("No settings found", 16f, bold = true))
+          c.addView(tv("Try a different search or category filter.", 13f, SUB))
+        }
       }
     }
     settingsScroll?.post { settingsScroll?.scrollTo(0, if (keepScroll) y else 0) }
