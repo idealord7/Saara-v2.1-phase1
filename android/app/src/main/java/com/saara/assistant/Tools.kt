@@ -62,7 +62,7 @@ object Tools {
 {"name":"fetch_url","description":"Fetch a public webpage or Google Sheet shared as 'Anyone with the link' and return its readable text.","parameters":{"type":"OBJECT","properties":{"url":{"type":"STRING"}},"required":["url"]}},
 {"name":"web_assist","description":"Web research and guided web task execution. action: fetch (url) to read page, open (url, mode=webview|chrome, title) to open site, save_procedure (title, steps, url) to store reusable steps with dedupe, list_procedures (query), search_hint (query) returns a suggested search URL, research/compare (query, url/urls) fetches sources and returns evidence for short summary + source links + comparison + action suggestion. For unknown portal workflows, research first, save steps, then open in webview/chrome, collect missing user details one at a time, fill fields, and pause for explicit user confirmation before final submit/order/payment.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"urls":{"type":"STRING"},"mode":{"type":"STRING"},"title":{"type":"STRING"},"steps":{"type":"STRING"},"query":{"type":"STRING"},"q":{"type":"STRING"}},"required":["action"]}},
 {"name":"read_saara_self_state","description":"Read Saara's real app settings/state/capabilities. Use for questions like current settings, status, wake phrases, speaker focus, rules, auto-reply toggles, models, chat/session counts. section optional: all|status|settings|permissions|rules|history|models|capabilities.","parameters":{"type":"OBJECT","properties":{"section":{"type":"STRING"}}}},
-{"name":"saara_app_control","description":"Read or control Saara app settings/rules/models/history via voice. Actions: read_settings, read_clipboard, daily_briefing, save_call_note, set_session_timeout, toggle_session_timeout, read_language, set_language, get_companion_mode, set_companion_mode, get_voice_settings, set_mode_voice, list_wake_phrases, add_wake_phrase, remove_wake_phrase, toggle_only_my_voice, toggle_verify_every_input, toggle_bypass_manual_tap, toggle_ignore_media_noise, set_voice_strictness, set_voice_match_threshold, enroll_voice, clear_voice_sample, test_voice_match, toggle_bubble_mic_gate, list_automation_rules, add_automation_rule, edit_automation_rule, delete_automation_rule, toggle_auto_reply_master, toggle_ai_auto_reply, list_reply_rules, add_reply_rule, edit_reply_rule, delete_reply_rule, list_pre_action_rules, add_pre_action_rule, edit_pre_action_rule, delete_pre_action_rule, clear_chat_history, clear_recent_session_state, detect_supported_models, set_model_settings, save_model_settings, clean_duplicates, list_behaviors, start_behavior_recording, stop_behavior_recording, replay_behavior, delete_behavior, get_power_mode, set_power_mode, power_status, acquire_power_lease, release_power_lease. Destructive actions require confirmed=true.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"section":{"type":"STRING"},"value":{"type":"STRING"},"enabled":{"type":"BOOLEAN"},"seconds":{"type":"NUMBER"},"percent":{"type":"NUMBER"},"id":{"type":"NUMBER"},"name":{"type":"STRING"},"text":{"type":"STRING"},"trigger":{"type":"STRING"},"condition":{"type":"STRING"},"ruleAction":{"type":"STRING"},"cooldownMs":{"type":"NUMBER"},"apps":{"type":"STRING"},"senders":{"type":"STRING"},"blockedSenders":{"type":"STRING"},"chatType":{"type":"STRING"},"keywords":{"type":"STRING"},"quietStart":{"type":"STRING"},"quietEnd":{"type":"STRING"},"screenOffOnly":{"type":"BOOLEAN"},"mode":{"type":"STRING"},"instruction":{"type":"STRING"},"replyData":{"type":"STRING"},"vipSenders":{"type":"STRING"},"muteSenders":{"type":"STRING"},"primaryModel":{"type":"STRING"},"fallbackModels":{"type":"STRING"},"autoReplyModel":{"type":"STRING"},"visionModel":{"type":"STRING"},"complexModel":{"type":"STRING"},"autoFallback":{"type":"BOOLEAN"},"smartSelection":{"type":"BOOLEAN"},"retryCount":{"type":"NUMBER"},"retryDelayMs":{"type":"NUMBER"},"capability":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}}
+{"name":"saara_app_control","description":"Read or control Saara app settings/rules/models/history via voice. Actions: read_settings, read_clipboard, daily_briefing, save_call_note, skill_store_list, skill_store_add, skill_store_get, skill_store_delete, guidance_hint, device_handoff, set_session_timeout, toggle_session_timeout, read_language, set_language, get_companion_mode, set_companion_mode, get_voice_settings, set_mode_voice, list_wake_phrases, add_wake_phrase, remove_wake_phrase, toggle_only_my_voice, toggle_verify_every_input, toggle_bypass_manual_tap, toggle_ignore_media_noise, set_voice_strictness, set_voice_match_threshold, enroll_voice, clear_voice_sample, test_voice_match, toggle_bubble_mic_gate, list_automation_rules, add_automation_rule, edit_automation_rule, delete_automation_rule, toggle_auto_reply_master, toggle_ai_auto_reply, list_reply_rules, add_reply_rule, edit_reply_rule, delete_reply_rule, list_pre_action_rules, add_pre_action_rule, edit_pre_action_rule, delete_pre_action_rule, clear_chat_history, clear_recent_session_state, detect_supported_models, set_model_settings, save_model_settings, clean_duplicates, list_behaviors, start_behavior_recording, stop_behavior_recording, replay_behavior, delete_behavior, get_power_mode, set_power_mode, power_status, acquire_power_lease, release_power_lease. Destructive actions require confirmed=true.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"section":{"type":"STRING"},"value":{"type":"STRING"},"enabled":{"type":"BOOLEAN"},"seconds":{"type":"NUMBER"},"percent":{"type":"NUMBER"},"id":{"type":"NUMBER"},"name":{"type":"STRING"},"text":{"type":"STRING"},"trigger":{"type":"STRING"},"condition":{"type":"STRING"},"ruleAction":{"type":"STRING"},"cooldownMs":{"type":"NUMBER"},"apps":{"type":"STRING"},"senders":{"type":"STRING"},"blockedSenders":{"type":"STRING"},"chatType":{"type":"STRING"},"keywords":{"type":"STRING"},"quietStart":{"type":"STRING"},"quietEnd":{"type":"STRING"},"screenOffOnly":{"type":"BOOLEAN"},"mode":{"type":"STRING"},"instruction":{"type":"STRING"},"replyData":{"type":"STRING"},"vipSenders":{"type":"STRING"},"muteSenders":{"type":"STRING"},"primaryModel":{"type":"STRING"},"fallbackModels":{"type":"STRING"},"autoReplyModel":{"type":"STRING"},"visionModel":{"type":"STRING"},"complexModel":{"type":"STRING"},"autoFallback":{"type":"BOOLEAN"},"smartSelection":{"type":"BOOLEAN"},"retryCount":{"type":"NUMBER"},"retryDelayMs":{"type":"NUMBER"},"capability":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}}
 ]}]""")
 
   fun shopReport(c: Context, item: String): String {
@@ -770,7 +770,7 @@ Instruction: give short summary, compare key points, list source links, then sug
     val p = Prefs.plain(c)
     fun onOff(b: Boolean) = if (b) "ON" else "OFF"
 
-    val destructive = setOf("clear_chat_history", "clear_recent_session_state", "clear_voice_sample", "delete_automation_rule", "delete_reply_rule", "delete_pre_action_rule", "delete_behavior", "clean_duplicates")
+    val destructive = setOf("clear_chat_history", "clear_recent_session_state", "clear_voice_sample", "delete_automation_rule", "delete_reply_rule", "delete_pre_action_rule", "delete_behavior", "clean_duplicates", "skill_store_delete")
     if (action in destructive && !confirmed) {
       return when (action) {
         "clear_chat_history" -> reqConfirm(action, "clear all saved chat history")
@@ -802,6 +802,58 @@ Instruction: give short summary, compare key points, list source links, then sug
           try { Db.get(c).taskAdd(whenMs, "Follow-up${if (who.isNotBlank()) " $who" else ""}: ${follow.take(140)}", 0L) } catch (_: Exception) {}
         }
         "Saved call note${if (follow.isNotBlank()) " and follow-up reminder" else ""}."
+      }
+      "skill_store_list" -> {
+        val q = a.optString("query","").trim().lowercase(Locale.ROOT)
+        val all = Db.get(c).facts().filter { it.cat == "skill_store" }
+        val hits = if (q.isBlank()) all.take(20) else all.filter { it.text.lowercase(Locale.ROOT).contains(q) }.take(20)
+        if (hits.isEmpty()) "No custom skills/playbooks saved." else hits.joinToString("
+") { "- #${it.id} ${it.text.take(180)}" }
+      }
+      "skill_store_add" -> {
+        val name = a.optString("name","").trim()
+        val steps = a.optString("text", a.optString("instruction","")).trim()
+        if (name.isBlank() || steps.isBlank()) return "error: name and text/steps required"
+        val payload = JSONObject().put("name", name.take(80)).put("steps", steps.take(2000)).put("createdAt", System.currentTimeMillis()).toString()
+        Db.get(c).factAdd("skill_store", payload, source = "user_skill_store")
+        "Saved custom skill/playbook: ${name.take(80)}"
+      }
+      "skill_store_get" -> {
+        val id = a.optLong("id", 0L)
+        val q = a.optString("name", a.optString("query","")).trim().lowercase(Locale.ROOT)
+        val all = Db.get(c).facts().filter { it.cat == "skill_store" }
+        val hit = when { id > 0 -> all.firstOrNull { it.id == id }; q.isNotBlank() -> all.firstOrNull { it.text.lowercase(Locale.ROOT).contains(q) }; else -> null }
+        hit?.text?.take(4000) ?: "No matching skill/playbook found."
+      }
+      "skill_store_delete" -> {
+        val id = a.optLong("id", 0L)
+        if (id <= 0) return "error: id required"
+        if (!a.optBoolean("confirmed", false)) return reqConfirm(action, "delete custom skill/playbook #$id")
+        Db.get(c).factDelete(id)
+        "Deleted custom skill/playbook #$id"
+      }
+      "guidance_hint" -> {
+        val text = a.optString("text", a.optString("instruction", "")).trim()
+        if (text.isBlank()) return "error: text required"
+        Bus.setStatus("Guidance: ${text.take(60)}")
+        Bus.add("system", "AR/Guidance hint: ${text.take(300)}", true)
+        "Guidance hint shown: ${text.take(120)}"
+      }
+      "device_handoff" -> {
+        val goal = a.optString("text", a.optString("instruction", TaskRunStore.get(c).goal)).trim()
+        val note = a.optString("value", "").trim()
+        val pkg = JSONObject()
+          .put("type", "saara_device_handoff")
+          .put("goal", goal.take(500))
+          .put("note", note.take(500))
+          .put("task_state", TaskRunStore.summary(c))
+          .put("createdAt", System.currentTimeMillis())
+          .toString()
+        try {
+          val cm = c.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+          cm.setPrimaryClip(android.content.ClipData.newPlainText("Saara handoff", pkg))
+        } catch (_: Exception) {}
+        "Device handoff package created (copied to clipboard). Share it to PC/browser agent: ${pkg.take(800)}"
       }
 
       "set_session_timeout" -> {
