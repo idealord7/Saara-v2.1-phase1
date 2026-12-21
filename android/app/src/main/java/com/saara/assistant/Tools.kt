@@ -380,8 +380,8 @@ object Tools {
 
   private fun redactAudit(s: String): String {
     var out = s
-    out = out.replace(Regex("(?i)(api[_-]?key|token|password|pin|otp|cvv|secret)\s*[:=]\s*[^\s,;]+"), "$1=[REDACTED]")
-    out = out.replace(Regex("\b\d{4,8}\b"), "[REDACTED_NUM]")
+    out = out.replace(Regex("""(?i)(api[_-]?key|token|password|pin|otp|cvv|secret)\s*[:=]\s*[^\s,;]+"""), "\$1=[REDACTED]")
+    out = out.replace(Regex("""\b\d{4,8}\b"""), "[REDACTED_NUM]")
     return out
   }
 
