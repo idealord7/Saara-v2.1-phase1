@@ -1615,7 +1615,7 @@ ${ref.take(12000)}"""
             "Device handoff (foundation)" to "Copy task handoff package for PC/browser agent workflow.",
             "More coming" to "New features will appear in this tab automatically as they are added."
           ))
-        )        )
+        )
 
         groups.forEach { g ->
           val emoji = g.first; val gTitle = g.second; val items = g.third
