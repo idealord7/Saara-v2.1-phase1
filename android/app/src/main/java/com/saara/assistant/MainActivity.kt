@@ -1287,92 +1287,6 @@ ${ref.take(12000)}"""
         cc.addView(tv("OFF disables voice prompts, auto answer/reject voice triggers, and extended incoming-call mic listening windows.", 11f, SUB))
       },
 
-      arrayOf("user only voice speaker focus match enroll re-enroll clear sample test voice match now strictness threshold always on verify bypass manual tap ignore media noise", "voice", "speaker", "enroll", "match", "microphone") to { r ->
-        val uv = card(r)
-        uv.addView(tv("User-Only Voice / Speaker Focus", 16f, bold = true))
-        uv.addView(tv("When enabled, Saara accepts wake/commands only when voice matches your enrolled local voice sample. All matching stays on-device.", 12f, SUB))
-        val uvStatus = tv(UserVoiceProfile.statusSummary(this), 12f, SUB); uv.addView(uvStatus)
-        val uvLive = tv("", 12f, SUB); uv.addView(uvLive)
-
-        fun swRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit): Switch {
-          val row = LinearLayout(this); row.gravity = Gravity.CENTER_VERTICAL
-          row.addView(tv(title, 14f, TXT), LinearLayout.LayoutParams(0, -2, 1f))
-          val sw = Switch(this); sw.isChecked = checked; sw.setOnCheckedChangeListener { _, v -> onChange(v) }
-          row.addView(sw); uv.addView(row); return sw
-        }
-        swRow("Only Catch My Voice", UserVoiceProfile.onlyUserVoiceEnabled(this)) { v ->
-          Prefs.plain(this).edit().putBoolean("f_only_user_voice", v).apply(); VoiceService.instance?.refreshSpeakerGuardConfig(); uvStatus.text = UserVoiceProfile.statusSummary(this); toast(if (v) "Only My Voice ON" else "Only My Voice OFF")
-        }
-        swRow("Verify every voice input & command (Always-On)", UserVoiceProfile.verifyAllInputsEnabled(this)) { v ->
-          Prefs.plain(this).edit().putBoolean("f_voice_verify_all", v).apply(); VoiceService.instance?.refreshSpeakerGuardConfig(); uvStatus.text = UserVoiceProfile.statusSummary(this); toast(if (v) "Always-On voice verification ON" else "Wake-only verification")
-        }
-        swRow("Bypass on manual tap / unmute", UserVoiceProfile.bypassOnManual(this)) { v ->
-          Prefs.plain(this).edit().putBoolean("f_voice_match_bypass_manual", v).apply(); VoiceService.instance?.refreshSpeakerGuardConfig()
-        }
-        swRow("Ignore media/TV/background playback noise", UserVoiceProfile.rejectMediaNoise(this)) { v ->
-          Prefs.plain(this).edit().putBoolean("f_voice_reject_media", v).apply(); VoiceService.instance?.refreshSpeakerGuardConfig()
-        }
-
-        uv.addView(tv("Voice Match Strictness preset", 13f, SUB))
-        val strictRow = LinearLayout(this)
-        fun paintStrict() {
-          val cur = UserVoiceProfile.strictnessPreset(this)
-          for (i in 0 until strictRow.childCount) { val c = strictRow.getChildAt(i) as? TextView ?: continue; val tag = c.tag as? String ?: continue; val sel = tag == cur; c.background = bg(if (sel) ACC2 else SURF2, 18); c.setTextColor(if (sel) Color.WHITE else TXT) }
-        }
-        listOf("relaxed" to "Relaxed", "balanced" to "Balanced", "strict" to "Strict").forEach { (k, label) ->
-          val ch = chip(label) { val v = UserVoiceProfile.applyStrictnessPreset(this, k); paintStrict(); uvStatus.text = UserVoiceProfile.statusSummary(this); VoiceService.instance?.refreshSpeakerGuardConfig(); toast("$label strictness: ${v}%"); refresh() }
-          ch.tag = k; val lp = LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(8); strictRow.addView(ch, lp)
-        }
-        uv.addView(strictRow); paintStrict()
-
-        val thLabel = tv("", 14f, TXT); val thSeek = SeekBar(this); thSeek.max = 100; thSeek.progress = UserVoiceProfile.threshold(this)
-        fun paintTh() { val v = thSeek.progress.coerceIn(0, 100); thLabel.text = "Minimum Voice Match: ${v}%"; uvStatus.text = UserVoiceProfile.statusSummary(this) }
-        paintTh()
-        thSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-          override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) { if (fromUser) { val v = progress.coerceIn(0, 100); UserVoiceProfile.setThreshold(this@MainActivity, v); Prefs.plain(this@MainActivity).edit().putString("voice_match_strictness", "custom").apply(); paintTh(); paintStrict(); VoiceService.instance?.refreshSpeakerGuardConfig() } }
-          override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-          override fun onStopTrackingTouch(seekBar: SeekBar?) { toast("Voice match threshold saved: ${thSeek.progress}%") }
-        })
-        uv.addView(thLabel)
-        uv.addView(tv("Voice is accepted only when match confidence is at or above this percentage. 50% means matchScore >= 50. Strict preset is 80%; you can still drag to 100% manually.", 11f, SUB))
-        uv.addView(thSeek)
-
-        val enrollRow = LinearLayout(this); enrollRow.orientation = LinearLayout.HORIZONTAL
-        enrollRow.addView(btn("Enroll / Re-enroll", ACC2) {
-          val dlg = AlertDialog.Builder(this).setTitle("Enroll My Voice").setMessage("Preparing…").setCancelable(false).setNegativeButton("Close", null).show()
-          val vs = VoiceService.instance
-          if (vs != null) {
-            vs.enrollUserVoice(6, onProgress = { prog -> runOnUiThread { if (dlg.isShowing) dlg.setMessage("Step ${prog.step}/${prog.total}: ${prog.message}") } }, onDone = { res -> runOnUiThread { if (dlg.isShowing) dlg.setMessage(if (res.ok) res.message else "Failed: ${res.message}"); dlg.setCancelable(true); uvStatus.text = UserVoiceProfile.statusSummary(this); paintTh(); paintStrict(); refresh() } })
-          } else {
-            Thread { val res = VoiceEnrollment.enroll(applicationContext, 6) { prog -> runOnUiThread { if (dlg.isShowing) dlg.setMessage("Step ${prog.step}/${prog.total}: ${prog.message}") } }; runOnUiThread { if (dlg.isShowing) dlg.setMessage(if (res.ok) res.message else "Failed: ${res.message}"); dlg.setCancelable(true); uvStatus.text = UserVoiceProfile.statusSummary(this); paintTh(); paintStrict(); refresh() } }.start()
-          }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        enrollRow.addView(btn("Clear Sample", SURF2) {
-          AlertDialog.Builder(this).setMessage("Clear enrolled voice sample?").setPositiveButton("Clear") { _, _ -> UserVoiceProfile.clear(this); uvStatus.text = UserVoiceProfile.statusSummary(this); VoiceService.instance?.clearUserVoiceEnrollment(); toast("Voice sample cleared") }.setNegativeButton("Cancel", null).show()
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        uv.addView(enrollRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-
-        uv.addView(btn("Test voice match now", SURF2) {
-          if (!UserVoiceProfile.exists(this)) { toast("Enroll your voice first"); return@btn }
-          val perm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-          if (perm == PackageManager.PERMISSION_DENIED) { toast("Microphone permission denied"); return@btn }
-          val dlg = AlertDialog.Builder(this).setTitle("Voice Match Test").setMessage("Recording ~3s… speak now.").setCancelable(false).setNegativeButton("Close", null).show()
-          val vs = VoiceService.instance
-          Thread {
-            try { vs?.suspendWakeForEnrollment(); Thread.sleep(450) } catch (_: Exception) {}
-            val (pct, err) = VoiceEnrollment.quickCheck(applicationContext)
-            try { vs?.resumeWakeAfterEnrollment() } catch (_: Exception) {}
-            runOnUiThread {
-              val th = UserVoiceProfile.threshold(this)
-              val msg = if (pct == null) "Could not capture/check voice: ${err ?: "unknown error"}" else "Match: ${"%.1f".format(pct)}% · Threshold: ${th}% · " + if (pct >= th) "ACCEPT" else "REJECT"
-              if (dlg.isShowing) { dlg.setMessage(msg); dlg.setCancelable(true) }
-              Bus.add("system", "Voice match test: $msg", true)
-            }
-          }.start()
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        addSettingsUpdater { uvLive.text = if (Bus.running) VoiceService.instance?.speakerStatus() ?: "Service not running" else "Start Saara to see live speaker-match diagnostics." }
-      },
-
       arrayOf("language priority bengali hindi english hinglish auto speak", "language", "bangla") to { r ->
         val cl = card(r)
         cl.addView(tv("Language priority", 16f, bold = true))
@@ -1597,18 +1511,6 @@ ${ref.take(12000)}"""
           edgeSw.setOnCheckedChangeListener { _, v -> Prefs.plain(this).edit().putBoolean("bubble_edge_hide", v).apply(); VoiceService.instance?.refreshBubbleCustomization() }
           edgeRow.addView(edgeSw); c.addView(edgeRow)
 
-          val gateRow = LinearLayout(this); gateRow.gravity = Gravity.CENTER_VERTICAL; gateRow.setPadding(0, dp(10), 0, 0)
-          val gateCol = LinearLayout(this); gateCol.orientation = LinearLayout.VERTICAL
-          gateCol.addView(tv("Mic only when bubble is visible", 14f, TXT, true))
-          gateCol.addView(tv("When ON, microphone listening/capture is allowed only while the floating bubble is visible on screen (outside the edge). Docking/hiding it to the edge pauses mic, wake listening, and voice-match audio loops immediately. Bringing it back restores mic based on current mode/mute/power gates.", 12f, SUB))
-          gateRow.addView(gateCol, LinearLayout.LayoutParams(0, -2, 1f))
-          val gateSw = Switch(this); gateSw.isChecked = Prefs.on(this, "f_bubble_mic_gate", false)
-          gateSw.setOnCheckedChangeListener { _, v ->
-            Prefs.plain(this).edit().putBoolean("f_bubble_mic_gate", v).apply()
-            VoiceService.instance?.applyFeatureGates("bubble_mic_gate")
-            toast(if (v) "Bubble-visibility mic gating ON" else "Bubble-visibility mic gating OFF")
-          }
-          gateRow.addView(gateSw); c.addView(gateRow)
         }
         feature(r, "Clipboard copy & paste", "Allow UI automation copy/paste helpers.", "f_clipboard", true, { true }, "", {})
         val scr = card(r)
