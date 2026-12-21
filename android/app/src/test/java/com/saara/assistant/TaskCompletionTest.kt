@@ -56,4 +56,27 @@ class TaskCompletionTest {
     val otp = TaskCompletion.evaluate("check WBSEDCL bills for given consumer IDs 1234567890", "ui_action", "OTP required", hadError = false, userBlocked = false)
     assertEquals(TaskCompletion.Status.NEEDS_USER, otp.status)
   }
+
+  @Test
+  fun partialInput_continuesBestEffort_targetedBlockerOnlyWhenConcrete() {
+    val partial = TaskCompletion.evaluate(
+      "check WBSEDCL bills for given consumer IDs 1234567890",
+      "ui_action",
+      "Opened portal page; consumer id field visible but not filled yet",
+      hadError = false,
+      userBlocked = false
+    )
+    assertEquals(TaskCompletion.Mode.END_TO_END, partial.mode)
+    assertEquals(TaskCompletion.Status.CONTINUE, partial.status)
+
+    val blocker = TaskCompletion.evaluate(
+      "check WBSEDCL bills for given consumer IDs 1234567890",
+      "ui_action",
+      "Missing required field: consumer ID is required",
+      hadError = false,
+      userBlocked = false
+    )
+    assertEquals(TaskCompletion.Status.NEEDS_USER, blocker.status)
+    assertTrue(blocker.reason.lowercase().contains("missing required"))
+  }
 }
