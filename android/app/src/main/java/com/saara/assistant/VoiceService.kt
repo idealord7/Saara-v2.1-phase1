@@ -1625,8 +1625,19 @@ class VoiceService : Service() {
     } catch (e: Exception) { Bus.add("system", "Foreground service: ${e.message}", true) }
   }
 
+  @Volatile private var resumePromptShown = false
+  private fun maybeAnnounceUnfinishedTask() {
+    if (resumePromptShown) return
+    val run = try { TaskRunStore.get(this) } catch (_: Exception) { null } ?: return
+    if (run.goal.isBlank() || run.status == "done" || run.status == "stopped") return
+    resumePromptShown = true
+    Bus.add("system", "Unfinished task found: ${run.goal.take(120)}${if (run.step > 0) " (step ${run.step})" else ""}. Tap ▶ Resume in bubble or say 'resume last task'.", true)
+    Bus.setStatus("Paused task can resume")
+  }
+
   override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
     Bus.init(this)
+    maybeAnnounceUnfinishedTask()
     val wakeNoPhrase = i?.action == ACTION_WAKE || i?.getBooleanExtra(ASSISTANT_WAKE, false) == true
     val cmd = i?.getStringExtra(ASSISTANT_COMMAND)?.trim()?.takeIf { it.isNotEmpty() }
       ?: i?.getStringExtra("action_text")?.trim()?.takeIf { it.isNotEmpty() }
@@ -2111,6 +2122,12 @@ class VoiceService : Service() {
           Bus.endTurn(); armScreenAuto(6000L)
           resetSessionTimerIfActive()
           noteSession(status = if (isSaraActive) "active_idle" else "idle", lastStep = "assistant turn complete", pending = lastTaskNote.ifBlank { "await next user input" })
+          try {
+            val run = TaskRunStore.get(this)
+            if (run.goal.isNotBlank() && run.status == "active" && TaskCompletion.classify(run.goal) != TaskCompletion.Mode.END_TO_END) {
+              TaskRunStore.update(this, status = "done", lastStep = "completed", blocker = "")
+            }
+          } catch (_: Exception) {}
           try { Db.get(this).usage("command", "turn") } catch (_: Exception) {}
         }
       } else {
