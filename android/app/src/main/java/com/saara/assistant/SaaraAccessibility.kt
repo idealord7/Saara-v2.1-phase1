@@ -30,7 +30,14 @@ class SaaraAccessibility : AccessibilityService() {
 
   /** Runs one UI operation (blocking, call from a worker thread). Always returns a text result for the model. */
   fun handle(m: JSONObject): String {
-    return try { dispatch(m) } catch (e: Exception) { "error: ${e.message}" }
+    val op = m.optString("op", "unknown")
+    val t0 = System.currentTimeMillis()
+    val appPkg = try { rootInActiveWindow?.packageName?.toString().orEmpty() } catch (_: Exception) { "" }
+    val r = try { dispatch(m) } catch (e: Exception) { "error: ${e.message}" }
+    val ms = (System.currentTimeMillis() - t0).coerceAtLeast(0)
+    val ok = !(r.startsWith("error") || r.startsWith("not found") || r.startsWith("unknown op") || r.startsWith("ACTION_BLOCKED") || r.startsWith("BLOCKED_BULK") || r.startsWith("AMBIGUOUS_FIELD") || r.startsWith("MULTIPLE_FIELDS"))
+    try { Db.get(this).uiPerfUpsert(appPkg, op, ok, ms) } catch (_: Exception) {}
+    return r
   }
 
   /** Fail-closed pause reason for sensitive/secure screens. Never reads or returns secrets. */

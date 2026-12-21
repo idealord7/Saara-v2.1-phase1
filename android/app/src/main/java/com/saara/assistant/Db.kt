@@ -20,7 +20,7 @@ data class FaceRow(val id: Long, val label: String, val imagePath: String, val t
 data class GuideRow(val id: Long, val title: String, val sourceType: String, val sourceUri: String, val summary: String, val stepsJson: String, val extractedText: String, val ts: Long, val updatedTs: Long)
 
 /** Local SQLite store: chat history, learned facts, shop ledger, usage stats, scheduled tasks, task steps. */
-class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext, "saara.db", null, 15) {
+class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext, "saara.db", null, 16) {
   private val appCtx = c.applicationContext
   companion object {
     @Volatile private var inst: Db? = null
@@ -39,6 +39,7 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
     createBehaviorTables(d)
     createVisionTables(d)
     createGuideTables(d)
+    createUiPerfTables(d)
   }
   override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {
     if (o < 2) {
@@ -84,6 +85,7 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
     if (o < 13) createBehaviorTables(d)
     if (o < 14) createVisionTables(d)
     if (o < 15) createGuideTables(d)
+    if (o < 16) createUiPerfTables(d)
   }
 
   private fun createBehaviorTables(d: SQLiteDatabase) {
@@ -97,6 +99,10 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
     d.execSQL("CREATE TABLE IF NOT EXISTS learned_guides(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, source_type TEXT, source_uri TEXT, summary TEXT, steps_json TEXT, extracted_text TEXT, ts INTEGER, updated_ts INTEGER)")
     d.execSQL("CREATE INDEX IF NOT EXISTS idx_learned_guides_ts ON learned_guides(ts DESC)")
     d.execSQL("INSERT OR IGNORE INTO categories(name) VALUES ('learned_guides')")
+  }
+  private fun createUiPerfTables(d: SQLiteDatabase) {
+    d.execSQL("CREATE TABLE IF NOT EXISTS ui_perf(id INTEGER PRIMARY KEY AUTOINCREMENT, app_pkg TEXT, op TEXT, ok_count INTEGER, total_count INTEGER, avg_ms INTEGER, last_ms INTEGER, drift_x INTEGER, drift_y INTEGER, updated_ts INTEGER)")
+    d.execSQL("CREATE INDEX IF NOT EXISTS idx_ui_perf_app_op ON ui_perf(app_pkg, op)")
   }
   private fun createTaskSteps(d: SQLiteDatabase) {
     d.execSQL("CREATE TABLE IF NOT EXISTS task_steps(id INTEGER PRIMARY KEY AUTOINCREMENT, goal TEXT, tool TEXT, args TEXT, result TEXT, ok INTEGER, ts INTEGER)")
@@ -450,6 +456,28 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
     return out
   }
   fun taskStepsClear() { writableDatabase.delete("task_steps", null, null) }
+
+  fun uiPerfUpsert(appPkg: String, op: String, ok: Boolean, ms: Long, driftX: Int = 0, driftY: Int = 0) {
+    val now = System.currentTimeMillis()
+    val db = writableDatabase
+    db.rawQuery("SELECT id, ok_count, total_count, avg_ms FROM ui_perf WHERE app_pkg=? AND op=? LIMIT 1", arrayOf(appPkg.take(120), op.take(60))).use { c ->
+      if (c.moveToFirst()) {
+        val id = c.getLong(0); val okc = c.getInt(1) + if (ok) 1 else 0; val total = c.getInt(2) + 1
+        val avg = ((c.getInt(3) * (total - 1) + ms.toInt().coerceAtLeast(0)) / total).coerceAtLeast(0)
+        val v = ContentValues().apply { put("ok_count", okc); put("total_count", total); put("avg_ms", avg); put("last_ms", ms.toInt().coerceAtLeast(0)); put("drift_x", driftX); put("drift_y", driftY); put("updated_ts", now) }
+        db.update("ui_perf", v, "id=?", arrayOf(id.toString()))
+      } else {
+        val v = ContentValues().apply { put("app_pkg", appPkg.take(120)); put("op", op.take(60)); put("ok_count", if (ok) 1 else 0); put("total_count", 1); put("avg_ms", ms.toInt().coerceAtLeast(0)); put("last_ms", ms.toInt().coerceAtLeast(0)); put("drift_x", driftX); put("drift_y", driftY); put("updated_ts", now) }
+        db.insert("ui_perf", null, v)
+      }
+    }
+  }
+
+  fun uiPerfFor(appPkg: String, op: String): IntArray {
+    readableDatabase.rawQuery("SELECT ok_count,total_count,avg_ms,drift_x,drift_y FROM ui_perf WHERE app_pkg=? AND op=? LIMIT 1", arrayOf(appPkg.take(120), op.take(60))).use { c ->
+      return if (c.moveToFirst()) intArrayOf(c.getInt(0), c.getInt(1), c.getInt(2), c.getInt(3), c.getInt(4)) else intArrayOf(0,0,0,0,0)
+    }
+  }
   fun taskStepsFor(q: String, limit: Int = 12): List<TaskStep> {
     val words = q.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }
     val recent = taskSteps(300)

@@ -75,7 +75,7 @@ class MainActivity : AppCompatActivity() {
   private var settingsSearchQuery = ""
   private var settingsCategory = "All"
   private var wakePhrasesCollapsed = true
-  private val settingsCategoryOrder = listOf("All", "Features", "Task Graph & Audit", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion")
+  private val settingsCategoryOrder = listOf("All", "Features", "Task Graph & Audit", "App UI Rules", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion")
   private val settingsCategoryChips = LinkedHashMap<String, TextView>()
   private val shown = HashMap<Long, TextView>()
   private var lastId = 0L
@@ -1645,6 +1645,23 @@ ${ref.take(12000)}"""
         c.addView(row, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
         c.addView(btn("Clear Audit Log", SURF2) {
           Prefs.plain(this).edit().putString("action_audit_v1", "[]").apply(); refresh(); toast("Audit log cleared")
+        }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
+      }
+    ))
+
+    // ---- APP UI RULES ----
+    addCategory("App UI Rules", "App UI Rules", "Per-app allow/block rules for UI automation.", listOf(
+      arrayOf("app rules allow block ui automation per app", "allow", "block", "rules", "app") to { r ->
+        val c = card(r)
+        c.addView(tv("Per-app UI Rules", 16f, bold = true))
+        c.addView(tv("Optional. Leave Allow empty to allow all (except blocked). Use package/name fragments, comma or newline separated.", 12f, SUB))
+        val rules = try { org.json.JSONObject(Prefs.plain(this).getString("app_ui_rules_json", "{}")) } catch (_: Exception) { org.json.JSONObject() }
+        val allow = edit("Allow list (empty = all)"); allow.setText(rules.optString("allow","")); c.addView(allow)
+        val block = edit("Block list"); block.setText(rules.optString("block","")); c.addView(block)
+        c.addView(btn("Save Rules", ACC2) {
+          val o = org.json.JSONObject().put("allow", allow.text.toString().trim()).put("block", block.text.toString().trim())
+          Prefs.plain(this).edit().putString("app_ui_rules_json", o.toString()).apply()
+          toast("App UI rules saved")
         }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
       }
     ))
