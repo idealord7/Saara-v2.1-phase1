@@ -1250,6 +1250,7 @@ class VoiceService : Service() {
         "I found more than one possible field. Please tell me which one you want me to use."
       else -> "I need a bit more information before I continue. Please tell me how you'd like me to proceed."
     }
+    Bus.setStatus("Waiting for user confirmation")
     Bus.add("system", "Waiting for user input: ${msg.take(140)}", true)
     pendingVoice?.add(msg)
   }

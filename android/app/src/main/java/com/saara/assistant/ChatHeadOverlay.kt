@@ -87,7 +87,7 @@ class ChatHeadOverlay(
   private var assistantBtn: TextView? = null
   private var customizeView: LinearLayout? = null
   private var bubbleStatusRing: GradientDrawable? = null
-  private var bubbleDot: View? = null
+  private var bubbleDot: TextView? = null
 
   private val msgViews = HashMap<Long, TextView>()
   private var lastRenderedId = 0L
@@ -113,8 +113,8 @@ class ChatHeadOverlay(
       val bg = bv as? ViewGroup
       bg?.getChildAt(0)?.layoutParams = FrameLayout.LayoutParams(size, size)
       (bg?.getChildAt(0) as? ImageView)?.clipToOutline = true
-      val dotSize = dp(14)
-      bg?.getChildAt(1)?.layoutParams = FrameLayout.LayoutParams(dotSize, dotSize, Gravity.BOTTOM or Gravity.END).apply { rightMargin = dp(2); bottomMargin = dp(2) }
+      val dotSize = dp(22)
+      bg?.getChildAt(1)?.layoutParams = FrameLayout.LayoutParams(dotSize, dotSize, Gravity.BOTTOM or Gravity.END).apply { rightMargin = dp(0); bottomMargin = dp(0) }
       try { wm.updateViewLayout(bv, lp) } catch (_: Exception) {}
       if (edgeHidden && Prefs.on(ctx, "bubble_edge_hide", false)) snapToEdge(lp.x, lp.y, hideEdge = true) else { edgeHidden = false; snapToEdge(lp.x, lp.y, hideEdge = false) }
     }
@@ -147,6 +147,30 @@ class ChatHeadOverlay(
     }
   }
 
+  private fun stepEmoji(text: String): String {
+    val m = Regex("""(?i)\bstep\s*([1-7])\b""").find(text) ?: Regex("""(?i)\b([1-7])\s*/\s*[2-9]\b""").find(text)
+    val n = m?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return ""
+    return when (n) { 1 -> "1️⃣"; 2 -> "2️⃣"; 3 -> "3️⃣"; 4 -> "4️⃣"; 5 -> "5️⃣"; 6 -> "6️⃣"; 7 -> "7️⃣"; else -> "" }
+  }
+
+  private fun situationEmoji(st: String, speaking: Boolean, active: Boolean, micOn: Boolean): String {
+    return when {
+      st.contains("confirm") || st.contains("approve") || st.contains("permission") || st.contains("waiting for user") -> "⏳"
+      st.contains("error") || st.contains("api") && (st.contains("fail") || st.contains("not connected") || st.contains("disconnect")) || st.contains("model not connected") || st.contains("503") || st.contains("retry") -> "⛓️‍💥"
+      st.contains("confus") || st.contains("unclear") || st.contains("ambiguous") -> "🤔"
+      st.contains("saving") || st.contains("saved") || st.contains("note") || st.contains("memory") || st.contains("remember") -> "📝"
+      st.contains("view") || st.contains("screen") || st.contains("reading") || st.contains("ocr") || st.contains("looking") || st.contains("scan") -> "👁️"
+      st.contains("setting") || st.contains("config") -> "⚙️"
+      st.contains("execut") || st.contains("running") || st.contains("typing") || st.contains("tapping") || st.contains("opening") || st.contains("filling") -> "🧑‍🔧"
+      st.contains("working") || st.contains("loading") || st.contains("processing") -> "🛠️"
+      st.contains("thinking") || st.contains("connect") || st.contains("planning") -> "💭"
+      st.contains("done") || st.contains("complete") || st.contains("completed") || st.contains("success") -> "✅"
+      speaking -> "🗣️"
+      active || micOn || st.contains("listen") -> "🎤"
+      else -> "💤"
+    }
+  }
+
   fun refreshStatus() {
     val assistantOn = try { callbacks.isAssistantOn() } catch (_: Exception) { Bus.assistantOn }
     val speaking = callbacks.isSpeaking()
@@ -155,17 +179,31 @@ class ChatHeadOverlay(
     val screenOn = callbacks.isScreenOn()
     val stRaw = callbacks.statusText()
     val st = stRaw.lowercase()
+    val recent = try { callbacks.recentMessages(6).joinToString(" ") { it.text } .lowercase() } catch (_: Exception) { "" }
+    val ctxText = "$st $recent"
     val color = when {
       !assistantOn -> 0xFF9AA0A6.toInt()
-      st.contains("503") || st.contains("retry") -> 0xFFF9AB00.toInt()
-      st.contains("execut") -> 0xFF1A73E8.toInt()
-      st.contains("thinking") || st.contains("connect") -> 0xFF9334E6.toInt()
+      st.contains("error") || st.contains("503") || st.contains("retry") || st.contains("not connected") -> 0xFFD93025.toInt()
+      st.contains("confirm") || st.contains("waiting for user") || st.contains("approve") -> 0xFFF9AB00.toInt()
+      st.contains("execut") || st.contains("running") || st.contains("typing") || st.contains("opening") -> 0xFF1A73E8.toInt()
+      st.contains("thinking") || st.contains("connect") || st.contains("planning") -> 0xFF9334E6.toInt()
+      st.contains("done") || st.contains("complete") || st.contains("success") -> 0xFF34A853.toInt()
       speaking -> 0xFF4FA3F7.toInt()
       active || micOn || st.contains("listen") -> 0xFF34A853.toInt()
       else -> 0xFF9AA0A6.toInt()
     }
+    val step = stepEmoji(ctxText)
+    val emoji = situationEmoji(st, speaking, active, micOn)
+    val dotText = when {
+      !assistantOn -> "⏹️"
+      step.isNotBlank() && emoji.isNotBlank() && emoji != "💤" -> (step + emoji).take(4)
+      step.isNotBlank() -> step
+      else -> emoji
+    }
     bubbleStatusRing?.setStroke(dp(3), color)
-    bubbleDot?.background = oval(color)
+    bubbleDot?.text = dotText
+    bubbleDot?.background = oval(0xF2202124.toInt())
+    bubbleDot?.textSize = if (dotText.length <= 2) 10f else 8f
     statusLabel?.text = if (assistantOn) stRaw else "Off · tap toggle to start"
     statusDot?.background = oval(color)
     micBtn?.text = if (micOn) "🎤" else "🔇"
@@ -193,11 +231,18 @@ class ChatHeadOverlay(
       clipToOutline = true
     }
     root.addView(img, FrameLayout.LayoutParams(size, size))
-    val dot = View(ctx).apply { background = oval(0xFF9AA0A6.toInt()) }
+    val dot = TextView(ctx).apply {
+      text = "💤"
+      textSize = 10f
+      gravity = Gravity.CENTER
+      setTextColor(Color.WHITE)
+      setPadding(0,0,0,0)
+      background = oval(0xFF202124.toInt())
+    }
     bubbleDot = dot
-    val dotSize = dp(14)
+    val dotSize = dp(22)
     root.addView(dot, FrameLayout.LayoutParams(dotSize, dotSize, Gravity.BOTTOM or Gravity.END).apply {
-      rightMargin = dp(2); bottomMargin = dp(2)
+      rightMargin = dp(0); bottomMargin = dp(0)
     })
 
     val sp = Prefs.plain(ctx)
