@@ -163,4 +163,3 @@ object Bus {
   } catch (_: Exception) { emptyList() }
   private fun fire() { Handler(Looper.getMainLooper()).post { ls.forEach { it() } } }
 }
-}
