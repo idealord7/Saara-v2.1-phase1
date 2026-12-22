@@ -111,6 +111,7 @@ class VoiceService : Service() {
   @Volatile private var oneShotScreenCapture = false
   fun beginOneShotScreenCapture() { oneShotScreenCapture = true; try { fg() } catch (_: Exception) {} }
   fun endOneShotScreenCapture() { oneShotScreenCapture = false; try { fg() } catch (_: Exception) {} }
+  fun latestScreenFrame(): ByteArray? = screen?.latestFrame()
   @Volatile private var lastScreenStopReason: String = ""
   @Volatile private var screenAuto = false
   private val screenAutoStop = Runnable { if (Bus.screenOn && screenAuto) stopScreen(true, "auto_timeout") }

@@ -20,6 +20,9 @@ class ScreenShare(private val c: Context, private val onFrame: (ByteArray) -> Un
   private var reader: ImageReader? = null
   private var thread: HandlerThread? = null
   private var lastSent = 0L
+  @Volatile private var lastJpeg: ByteArray? = null
+
+  fun latestFrame(): ByteArray? = lastJpeg
 
   fun start(code: Int, data: Intent): String? {
     stop()
@@ -48,7 +51,9 @@ class ScreenShare(private val c: Context, private val onFrame: (ByteArray) -> Un
               val crop = if (rowPx != w) Bitmap.createBitmap(bmp, 0, 0, w, h) else bmp
               val o = ByteArrayOutputStream(); crop.compress(Bitmap.CompressFormat.JPEG, 60, o)
               if (crop !== bmp) crop.recycle(); bmp.recycle()
-              onFrame(o.toByteArray())
+              val bytes = o.toByteArray()
+              lastJpeg = bytes
+              onFrame(bytes)
             }
           } catch (e: Exception) {} finally { img.close() }
         }

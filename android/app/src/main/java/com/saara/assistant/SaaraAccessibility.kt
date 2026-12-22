@@ -469,7 +469,7 @@ class SaaraAccessibility : AccessibilityService() {
     mergeExtra(ocr, "ocr")
     mergeExtra(vision, "vision")
     try {
-      if (Prefs.on(this, "f_marker_overlay", false)) {
+      if ((Prefs.on(this, "f_marker_overlay", false) || Prefs.on(this, "markers_show", false))) {
         val markers = ArrayList<MarkerOverlay.Marker>()
         for (i in 0 until a.length()) {
           val o = a.optJSONObject(i) ?: continue
@@ -524,7 +524,7 @@ class SaaraAccessibility : AccessibilityService() {
     }
     walk(r)
     try {
-      if (Prefs.on(this, "f_marker_overlay", false)) {
+      if ((Prefs.on(this, "f_marker_overlay", false) || Prefs.on(this, "markers_show", false))) {
         val markers = MarkerOverlay.fromDumpJson(a)
         android.os.Handler(android.os.Looper.getMainLooper()).post {
           try {

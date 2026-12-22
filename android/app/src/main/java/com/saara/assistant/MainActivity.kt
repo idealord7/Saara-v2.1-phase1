@@ -1623,8 +1623,11 @@ ${ref.take(12000)}"""
         scr.addView(rowScr)
         val markersRow = LinearLayout(this); markersRow.gravity = Gravity.CENTER_VERTICAL
         markersRow.addView(tv("Overlay element label numbering (hit-map markers)", 14f, TXT), LinearLayout.LayoutParams(0, -2, 1f))
-        val swMarkers = Switch(this); swMarkers.isChecked = Prefs.on(this, "f_marker_overlay", false)
-        swMarkers.setOnCheckedChangeListener { _, on -> Prefs.plain(this).edit().putBoolean("f_marker_overlay", on).apply() }
+        val swMarkers = Switch(this); swMarkers.isChecked = Prefs.on(this, "f_marker_overlay", false) || Prefs.on(this, "markers_show", false)
+        swMarkers.setOnCheckedChangeListener { _, on ->
+          Prefs.plain(this).edit().putBoolean("f_marker_overlay", on).putBoolean("markers_show", on).apply()
+          if (!on) { /* hide on next render */ }
+        }
         markersRow.addView(swMarkers); scr.addView(markersRow)
       }
     ))

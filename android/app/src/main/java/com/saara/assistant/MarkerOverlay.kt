@@ -34,7 +34,7 @@ class MarkerOverlay(private val c: Context) {
 
   fun show(markers: List<Marker>) {
     if (!Settings.canDrawOverlays(c)) return
-    if (!Prefs.on(c, "f_marker_overlay", false)) { hide(); return }
+    if (!(Prefs.on(c, "f_marker_overlay", false) || Prefs.on(c, "markers_show", false))) { hide(); return }
     val view = v ?: MarkerView(c).also {
       val lp = WindowManager.LayoutParams(
         WindowManager.LayoutParams.MATCH_PARENT,

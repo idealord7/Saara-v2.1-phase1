@@ -316,14 +316,21 @@ object Tools {
               if (sec != null) {
                 "Screen scan blocked: $sec"
               } else {
-                val bytes = try {
-                  try { VoiceService.instance?.beginOneShotScreenCapture() } catch (_: Exception) {}
-                  ScreenCapture.captureOnce(c, code, data)
-                } catch (_: Exception) { null } finally {
-                  try { VoiceService.instance?.endOneShotScreenCapture() } catch (_: Exception) {}
+                // If screen share is already active, use its latest frame to avoid creating/stopping
+                // a second MediaProjection (which can drop WhatsApp/active share session).
+                val bytes = if (Bus.screenOn) {
+                  try { VoiceService.instance?.latestScreenFrame() } catch (_: Exception) { null }
+                } else {
+                  try {
+                    try { VoiceService.instance?.beginOneShotScreenCapture() } catch (_: Exception) {}
+                    ScreenCapture.captureOnce(c, code, data)
+                  } catch (_: Exception) { null } finally {
+                    try { VoiceService.instance?.endOneShotScreenCapture() } catch (_: Exception) {}
+                  }
                 }
                 if (bytes == null || bytes.isEmpty()) {
-                  "Screen scan failed: could not capture current screen (may be FLAG_SECURE/protected or capture unavailable). No retry loop started."
+                  if (Bus.screenOn) "Screen scan unavailable: screen share is active but no frame is ready yet. Wait 1-2 seconds and ask to scan again. Active screen share was not stopped."
+                  else "Screen scan failed: could not capture current screen (may be FLAG_SECURE/protected or capture unavailable). No retry loop started."
                 } else {
                   val bmp = try { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) } catch (_: Exception) { null }
                   if (bmp == null) "Screen scan failed: captured frame could not be decoded."
