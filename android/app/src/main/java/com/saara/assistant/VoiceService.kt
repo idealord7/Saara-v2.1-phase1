@@ -1543,7 +1543,8 @@ class VoiceService : Service() {
               }
               // Fallback: stream for inputTranscription wake detection only; handle() suppresses Gemini responses/actions in idle.
               if (!geminiReady) continue
-              if (echoWindow) continue
+              // Keep listening even during echo/action windows when mic is ON (user-requested always-listen).
+              val onlyUser = UserVoiceProfile.onlyUserVoiceEnabled(this@VoiceService)
               if (onlyUser && shouldRejectNonUserVoice("wake_audio", manualBypass = isManualVoiceBypassActive())) continue
               val socket = ws ?: continue
               val chunk = ByteArray(n)
@@ -1558,29 +1559,19 @@ class VoiceService : Service() {
             }
             if (!geminiReady) continue
             val bargeInEnabled = Prefs.on(this@VoiceService, "f_barge_in", true)
-            // While Saara is speaking/self-echo window is active, only stream when barge-in is enabled.
-            // AEC/NS/AGC reduce echo; cooldown + speaker checks prevent self-trigger loops.
-            if (echoWindow && !bargeInEnabled) continue
-            if (onlyUser && UserVoiceProfile.verifyAllInputsEnabled(this@VoiceService)) {
-              if (echoWindow) {
-                // During self-audio echo window, reject unless barge-in is explicitly safe.
-                if (!bargeInEnabled) { continue }
-                if (!UserVoiceProfile.exists(this@VoiceService)) { speakerGuard.lastDecision = "echo_window_no_profile"; continue }
-                if (UserVoiceProfile.rejectMediaNoise(this@VoiceService) && SpeakerGuard.isMediaPlaying(this@VoiceService)) {
-                  speakerGuard.lastDecision = "media_playing"; continue
-                }
-                // Require a recent strong owner-voice match before sending barge-in audio.
-                if (!speakerGuard.hasRecentMatch(3000L) || speakerGuard.lastMatchPercent < UserVoiceProfile.threshold(this@VoiceService)) {
-                  speakerGuard.lastDecision = "echo_window_not_owner"
-                  continue
-                }
-              } else if (shouldRejectNonUserVoice(if (isSaraActive) "live_audio" else "wake_audio", manualBypass = isManualVoiceBypassActive())) {
-                continue
-              }
-            } else if (echoWindow) {
-              // No enrolled owner-voice profile: keep listening enabled but do not stream self-echo window to avoid loops.
+            // User requested always-listen while mic is ON (speaking/thinking/action included).
+            // AEC/NS/AGC reduce echo; barge-in stays enabled by default.
+            if (echoWindow && !bargeInEnabled) {
+              // still allow if mic is explicitly on and user wants continuous input; default bargeInEnabled is true
               continue
             }
+            val onlyUser = UserVoiceProfile.onlyUserVoiceEnabled(this@VoiceService)
+            if (onlyUser && UserVoiceProfile.verifyAllInputsEnabled(this@VoiceService) && !echoWindow) {
+              if (shouldRejectNonUserVoice(if (isSaraActive) "live_audio" else "wake_audio", manualBypass = isManualVoiceBypassActive())) {
+                continue
+              }
+            }
+            // Do not block audio during echoWindow/action/thinking when mic is ON.
             val socket = ws ?: continue
             val chunk = ByteArray(n)
             System.arraycopy(buf, 0, chunk, 0, n)
@@ -2222,8 +2213,9 @@ class VoiceService : Service() {
                 maybeSpeakToolFailure(name, args, blocked, priorFails, pendingVoice)
               } else {
                 executed = true
-                Tools.run(this, name, args)
+                Tools.run(this, name, args) ?: "error: null result"
               }
+              r = r ?: "error: null result"
               Bus.diag("tool", "→ $r")
               try { toolSummary(name, args, r)?.let { Bus.add("system", it, true) } } catch (_: Exception) {}
               val alreadyBlocked = r.startsWith("ACTION_BLOCKED")

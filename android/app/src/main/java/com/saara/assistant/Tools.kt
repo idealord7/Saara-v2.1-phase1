@@ -195,12 +195,17 @@ object Tools {
     if (name !in readOnly) {
       try {
         if (DualBrainCoordinator.shouldPeerReview(c, name, a, goal)) {
-          Bus.diag("DUAL-BRAIN", "peerReview tool=$name goal=${goal.take(80)}")
+          val confirmed = a.optBoolean("confirmed", false)
+          Bus.diag("DUAL-BRAIN", "peerReview tool=$name confirmed=$confirmed goal=${goal.take(80)}")
           val screen = "" // screen snapshot text not directly available here; reviewer uses goal/args
           val review = DualBrainCoordinator.peerReviewBeforeAction(c, goal, name, a, screen.take(1200))
           if (review.needsUser || !review.approved) {
-            DualBrainCoordinator.emitCallback("needs_user_confirmation", review.reviewer.ifBlank { "B" }, goal, review.message)
-            return "ACTION_BLOCKED_BY_PEER_REVIEW: ${review.message}. Ask the user clearly and wait for confirmation/correction before retrying."
+            if (confirmed && !a.optBoolean("sensitive", false) && !isSensitiveAction(c, name, a)) {
+              Bus.diag("DUAL-BRAIN", "peerReview bypassed: explicit confirmed=true for non-sensitive action")
+            } else {
+              DualBrainCoordinator.emitCallback("needs_user_confirmation", review.reviewer.ifBlank { "B" }, goal, review.message)
+              return "ACTION_BLOCKED_BY_PEER_REVIEW: ${review.message}. Ask the user clearly and wait for confirmation/correction before retrying."
+            }
           }
         }
       } catch (_: Exception) { /* local fallback handled in coordinator */ }

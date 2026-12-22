@@ -159,10 +159,15 @@ object DualBrainCoordinator {
   fun localFallbackReview(goal: String, tool: String, args: JSONObject, screenSummary: String = ""): ReviewResult {
     val g = goal.lowercase()
     val text = args.toString().lowercase()
+    val op = args.optString("op").lowercase()
+    val safeUiOps = setOf("copy_text","paste","select_all","clear_text","dump_ui","dump_small","list_fields","find_text","wait","wait_text","scroll_down","scroll_up","back","home","recents","notifications")
     val risky = listOf("pay", "payment", "order", "submit", "delete", "send", "buy", "purchase", "transfer", "upi")
     val hasRisk = risky.any { g.contains(it) || text.contains(it) }
-    val missingTarget = tool == "ui_action" && args.optString("op").isBlank()
+    val missingTarget = tool == "ui_action" && op.isBlank()
     if (missingTarget) return ReviewResult(false, "Local verifier: missing action details.", needsUser = true, reviewer = "local")
+    if (tool == "ui_action" && op in safeUiOps) {
+      return ReviewResult(true, "Local verifier: safe UI action.", reviewer = "local")
+    }
     if (hasRisk) return ReviewResult(false, "Local verifier: high-risk action needs a quick confirmation before proceeding.", needsUser = true, reviewer = "local")
     if (screenSummary.contains("error", true) && tool == "ui_action") return ReviewResult(false, "Local verifier: screen shows an error; please confirm the next step.", needsUser = true, reviewer = "local")
     return ReviewResult(true, "Local verifier: action looks consistent (no peer brain available).", reviewer = "local")
