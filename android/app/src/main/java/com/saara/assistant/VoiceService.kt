@@ -755,7 +755,7 @@ class VoiceService : Service() {
   @Volatile private var bubbleDockedMicPaused = false
   private fun bubbleMicGateEnabled(): Boolean = bubbleDockedMicPaused
 
-  private fun bubbleAllowsMic(): Boolean = !bubbleDockedMicPaused
+  private fun bubbleAllowsMic(): Boolean = true // user requested: always listen when mic is ON
 
   fun onBubbleStateChanged(present: Boolean, docked: Boolean) {
     val visible = present && !docked
@@ -782,10 +782,10 @@ class VoiceService : Service() {
         }
       }
     } else if (present && docked) {
-      // Docked/hidden to edge: mic off (service stays on).
-      bubbleDockedMicPaused = true
-      Bus.diag("bubble", "Bubble docked to edge — mic turned off.")
-      stopIdleWakeEngine(); stopCapture()
+      // Docked/hidden to edge: keep mic on per latest user request (always listen when mic ON).
+      bubbleDockedMicPaused = false
+      Bus.diag("bubble", "Bubble docked to edge — mic stays ON (always-listen).")
+      if (micEnabled) ensureCaptureStarted()
     } else if (!present) {
       // Bubble removed from screen: Saara off.
       bubbleDockedMicPaused = false
@@ -1545,14 +1545,16 @@ class VoiceService : Service() {
             if (!isSaraActive) {
               val eng = wakeEngine
               if (eng != null && eng.running && !localWakeUnavailable) {
-                // IDLE: on-device wake only. No Gemini stream.
+                // Feed local wake engine; also stream to Gemini when ready for better wake pickup.
                 if (!echoWindow) {
                   try { eng.feed(shorts, si) } catch (_: Exception) {}
                 }
-                continue
+                if (!geminiReady) continue
+                // fall through to Gemini stream below
+              } else {
+                // Fallback: stream for inputTranscription wake detection only; handle() suppresses Gemini responses/actions in idle.
+                if (!geminiReady) continue
               }
-              // Fallback: stream for inputTranscription wake detection only; handle() suppresses Gemini responses/actions in idle.
-              if (!geminiReady) continue
               if (echoWindow) {
                 val speakingNow = nowMs < speakingUntil
                 if (speakingNow) continue
