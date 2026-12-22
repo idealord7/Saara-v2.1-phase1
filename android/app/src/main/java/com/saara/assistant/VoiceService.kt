@@ -1544,7 +1544,6 @@ class VoiceService : Service() {
               // Fallback: stream for inputTranscription wake detection only; handle() suppresses Gemini responses/actions in idle.
               if (!geminiReady) continue
               // Keep listening even during echo/action windows when mic is ON (user-requested always-listen).
-              val onlyUser = UserVoiceProfile.onlyUserVoiceEnabled(this@VoiceService)
               if (onlyUser && shouldRejectNonUserVoice("wake_audio", manualBypass = isManualVoiceBypassActive())) continue
               val socket = ws ?: continue
               val chunk = ByteArray(n)
@@ -1565,7 +1564,6 @@ class VoiceService : Service() {
               // still allow if mic is explicitly on and user wants continuous input; default bargeInEnabled is true
               continue
             }
-            val onlyUser = UserVoiceProfile.onlyUserVoiceEnabled(this@VoiceService)
             if (onlyUser && UserVoiceProfile.verifyAllInputsEnabled(this@VoiceService) && !echoWindow) {
               if (shouldRejectNonUserVoice(if (isSaraActive) "live_audio" else "wake_audio", manualBypass = isManualVoiceBypassActive())) {
                 continue
