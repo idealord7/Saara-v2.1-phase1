@@ -98,9 +98,8 @@ object Bus {
         if (activeSaaraTurnId.isBlank()) { activeSaaraTurnId = turnId; activeSaaraMsgId = -1L }
       }
       val last = msgs.lastOrNull()
-      val canUpdate = activeSaaraMsgId > 0L && last != null && last.role == "saara" && last.id == activeSaaraMsgId
-      if (canUpdate) {
-        last!!.text += text
+      if (activeSaaraMsgId > 0L && last != null && last.role == "saara" && last.id == activeSaaraMsgId) {
+        last.text += text
         try { db?.chatUpdate(last.id, last.text) } catch (_: Exception) {}
       } else {
         val now = System.currentTimeMillis()
