@@ -25,6 +25,12 @@ class InternalBrowserActivity : Activity() {
   private val main = Handler(Looper.getMainLooper())
   private var autoRunning = false
   private val stepRunnable = Runnable { maybeRunWebTaskStep() }
+  private val cmdRunnable = object : Runnable {
+    override fun run() {
+      try { processBrowserCommand() } catch (_: Exception) {}
+      if (!isFinishing) main.postDelayed(this, 500)
+    }
+  }
 
   @SuppressLint("SetJavaScriptEnabled")
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,6 +97,7 @@ class InternalBrowserActivity : Activity() {
     }
     go(startUrl)
     refreshTaskButton()
+    main.postDelayed(cmdRunnable, 500)
   }
 
   private fun defaultSteps(goal: String, url: String): List<String> {
@@ -285,6 +292,132 @@ class InternalBrowserActivity : Activity() {
     } else {
       scheduleStep(500)
     }
+  }
+
+  private fun processBrowserCommand() {
+    val cmd = BrowserControl.poll() ?: return
+    val a = cmd.args
+    when (cmd.action.lowercase()) {
+      "open","navigate","open_url","search" -> {
+        val q = a.optString("query").ifBlank { a.optString("q") }
+        val rawUrl = a.optString("url").ifBlank { if (q.isNotBlank()) "https://www.google.com/search?q=" + android.net.Uri.encode(q) else "" }
+        val url = when {
+          rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
+          rawUrl.contains(".") && !rawUrl.contains(" ") -> "https://$rawUrl"
+          rawUrl.isNotBlank() -> "https://www.google.com/search?q=" + android.net.Uri.encode(rawUrl)
+          else -> ""
+        }
+        if (url.isNotBlank()) { go(url); BrowserControl.setResult("navigated:$url") } else BrowserControl.setResult("error:url/query required")
+      }
+      "back" -> { if (web.canGoBack()) web.goBack(); BrowserControl.setResult("back") }
+      "forward" -> { if (web.canGoForward()) web.goForward(); BrowserControl.setResult("forward") }
+      "reload" -> { web.reload(); BrowserControl.setResult("reload") }
+      "scroll" -> {
+        val dir = a.optString("direction","down").lowercase()
+        val amt = (a.optDouble("amount", 0.75).coerceIn(0.1, 3.0) * web.height).toInt()
+        val dy = if (dir == "up") -amt else amt
+        val dx = when(dir){ "left" -> -amt; "right" -> amt; else -> 0 }
+        web.evaluateJavascript("window.scrollBy(${dx}, ${dy}); 'ok';", null)
+        BrowserControl.setResult("scrolled $dir")
+      }
+      "zoom" -> {
+        val mode = a.optString("mode", a.optString("direction","in")).lowercase()
+        when (mode) { "in" -> web.zoomIn(); "out" -> web.zoomOut(); "reset" -> { web.settings.textZoom = 100 }; else -> web.zoomIn() }
+        BrowserControl.setResult("zoom $mode")
+      }
+      "zoom_in" -> { web.zoomIn(); BrowserControl.setResult("zoom_in") }
+      "zoom_out" -> { web.zoomOut(); BrowserControl.setResult("zoom_out") }
+      "zoom_reset" -> { web.settings.textZoom = 100; BrowserControl.setResult("zoom_reset") }
+      "tap_xy", "click_xy" -> {
+        val x = a.optDouble("x", -1.0); val y = a.optDouble("y", -1.0)
+        if (x < 0 || y < 0) { BrowserControl.setResult("error:x/y required"); return }
+        val js = "(function(x,y){var el=document.elementFromPoint(x,y); if(!el) return 'no_element'; el.click(); return 'clicked:'+ (el.innerText||el.value||el.tagName||'').slice(0,40);})(${x},${y});"
+        evalJs(js) { BrowserControl.setResult(it) }
+      }
+      "double_tap", "double_tap_xy" -> {
+        val text = a.optString("text")
+        if (text.isNotBlank()) {
+          val q = JSONObject.quote(text)
+          val js = "(function(t){t=t.toLowerCase();var els=[].slice.call(document.querySelectorAll('a,button,input,[role=button],*')); var el=els.find(function(e){return ((e.innerText||e.value||'').toLowerCase().trim())===t || ((e.innerText||e.value||'').toLowerCase().includes(t));}); if(!el) return 'not_found'; el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,view:window})); el.click(); el.click(); return 'double_tapped';})(${q});"
+          evalJs(js) { BrowserControl.setResult(it) }
+        } else {
+          val x = a.optDouble("x", web.width/2.0); val y = a.optDouble("y", web.height/2.0)
+          val js = "(function(x,y){var el=document.elementFromPoint(x,y); if(!el) return 'no_element'; el.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,view:window,clientX:x,clientY:y})); return 'double_tapped';})(${x},${y});"
+          evalJs(js) { BrowserControl.setResult(it) }
+        }
+      }
+      "swipe" -> {
+        val dir = a.optString("direction","up").lowercase()
+        val amt = (a.optDouble("amount", 0.6).coerceIn(0.1, 2.0) * web.height).toInt()
+        val (dx,dy) = when(dir){ "up" -> 0 to amt; "down" -> 0 to -amt; "left" -> amt to 0; "right" -> -amt to 0; else -> 0 to amt }
+        web.evaluateJavascript("window.scrollBy(${dx},${dy}); 'ok';", null)
+        BrowserControl.setResult("swiped $dir")
+      }
+      "click_text", "tap_text" -> {
+        val t = a.optString("text").trim()
+        if (t.isBlank()) { BrowserControl.setResult("error:text required"); return }
+        val q = JSONObject.quote(t)
+        val js = "(function(t){t=t.toLowerCase();function vis(el){var r=el.getBoundingClientRect();var s=getComputedStyle(el);return r.width>0&&r.height>0&&s.visibility!='hidden'&&s.display!='none';} var els=[].slice.call(document.querySelectorAll('a,button,input,textarea,[role=button],[onclick],label,summary')).filter(vis); var el=els.find(function(e){return ((e.innerText||e.value||e.getAttribute('aria-label')||'').toLowerCase().trim())===t;}) || els.find(function(e){return ((e.innerText||e.value||e.getAttribute('aria-label')||'').toLowerCase()).includes(t);}); if(!el) return 'not_found'; el.scrollIntoView({block:'center'}); el.click(); return 'clicked:'+ (el.innerText||el.value||el.tagName||'').slice(0,60);})(${q});"
+        evalJs(js) { BrowserControl.setResult(it) }
+      }
+      "click_selector" -> {
+        val sel = a.optString("selector").trim()
+        if (sel.isBlank()) { BrowserControl.setResult("error:selector required"); return }
+        val q = JSONObject.quote(sel)
+        val js = "(function(s){try{var el=document.querySelector(s); if(!el) return 'not_found'; el.scrollIntoView({block:'center'}); el.click(); return 'clicked';}catch(e){return 'error:'+String(e);}})(${q});"
+        evalJs(js) { BrowserControl.setResult(it) }
+      }
+      "type", "fill", "input", "set_value" -> {
+        val textVal = a.optString("text", a.optString("value"))
+        val label = a.optString("label").ifBlank { a.optString("hint") }
+        val selector = a.optString("selector")
+        val sig = "$selector $label".lowercase()
+        if (WebTaskGuard.isSensitiveInputSig(sig)) { BrowserControl.setResult("blocked:sensitive field"); return }
+        val sq = JSONObject.quote(selector)
+        val lq = JSONObject.quote(label)
+        val vq = JSONObject.quote(textVal)
+        val js = "(function(sel,label,val){function vis(el){var r=el.getBoundingClientRect();var s=getComputedStyle(el);return r.width>0&&r.height>0&&s.visibility!='hidden'&&s.display!='none';} function isSens(el){var t=((el.type||'')+' '+(el.name||'')+' '+(el.id||'')+' '+(el.placeholder||'')+' '+(el.getAttribute('aria-label')||'')).toLowerCase(); return /(password|passcode|pin|otp|cvv|card.?number|cc-number|secret|2fa|upi)/.test(t);} var el=null; if(sel){try{el=document.querySelector(sel);}catch(e){}} if(!el && label){var ll=label.toLowerCase(); var els=[].slice.call(document.querySelectorAll('input,textarea,[contenteditable=true]')).filter(vis); el=els.find(function(e){var t=((e.placeholder||'')+' '+(e.name||'')+' '+(e.id||'')+' '+(e.getAttribute('aria-label')||'')).toLowerCase(); return t.includes(ll);}); if(!el){var labs=[].slice.call(document.querySelectorAll('label')).filter(vis); var lab=labs.find(function(e){return (e.innerText||'').toLowerCase().includes(ll);}); if(lab && lab.control) el=lab.control; }} if(!el){var els2=[].slice.call(document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]),textarea')).filter(vis); el=els2.find(function(e){return !isSens(e);}); } if(!el) return 'not_found'; if(isSens(el)) return 'blocked_sensitive'; el.focus(); if(el.isContentEditable){el.innerText=val;} else {el.value=val;} el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return 'typed';})(${sq},${lq},${vq});"
+        evalJs(js) { BrowserControl.setResult(it) }
+      }
+      "press_key", "key" -> {
+        val key = a.optString("key","Enter")
+        val js = when (key.lowercase()) {
+          "enter" -> "(function(){var el=document.activeElement||document.body; ['keydown','keypress','keyup'].forEach(function(t){el.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));}); if(el && el.form) try{el.form.submit();}catch(e){} return 'enter';})();"
+          "tab" -> "(function(){var f=[].slice.call(document.querySelectorAll('a,button,input,select,textarea,[tabindex]')).filter(function(el){var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}); var i=f.indexOf(document.activeElement); var n=f[(i+1)%Math.max(1,f.length)]; if(n){n.focus();n.scrollIntoView({block:'center'});} return n?'tab':'no_focusable';})();"
+          "backspace" -> "(function(){var el=document.activeElement; if(!el) return 'no_focus'; if('value' in el){el.value=(el.value||'').slice(0,-1); el.dispatchEvent(new Event('input',{bubbles:true})); return 'backspace';} return 'not_input';})();"
+          "escape","esc" -> "(function(){var el=document.activeElement||document.body; el.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',keyCode:27,bubbles:true})); return 'escape';})();"
+          else -> "(function(){return 'unsupported_key';})();"
+        }
+        evalJs(js) { BrowserControl.setResult(it) }
+      }
+      "tab" -> {
+        evalJs("(function(){var f=[].slice.call(document.querySelectorAll('a,button,input,select,textarea,[tabindex]')).filter(function(el){var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}); var i=f.indexOf(document.activeElement); var n=f[(i+1)%Math.max(1,f.length)]; if(n){n.focus();n.scrollIntoView({block:'center'});} return n?'tab':'no_focusable';})();") { BrowserControl.setResult(it) }
+      }
+      "extract" -> {
+        val mode = a.optString("mode","text").lowercase()
+        val js = when (mode) {
+          "links" -> "(function(){return JSON.stringify([].slice.call(document.querySelectorAll('a[href]')).map(function(a){return {text:(a.innerText||'').trim().slice(0,80),href:a.href};}).filter(function(x){return x.text||x.href;}).slice(0,40));})();"
+          "forms" -> "(function(){return JSON.stringify([].slice.call(document.querySelectorAll('input,textarea,select')).map(function(e){return {tag:e.tagName.toLowerCase(),type:(e.type||'').toLowerCase(),name:e.name||'',id:e.id||'',ph:e.placeholder||'',label:(e.getAttribute('aria-label')||'')};}).slice(0,60));})();"
+          else -> "(function(){return JSON.stringify({title:document.title||'',url:location.href||'',text:(document.body?document.body.innerText:'').replace(/\\s+/g,' ').trim().slice(0,4000)});})();"
+        }
+        evalJs(js) { BrowserControl.setResult(it) }
+      }
+      "get_state","state","status" -> {
+        val js = "(function(){return JSON.stringify({title:document.title||'',url:location.href||'',ready:document.readyState||''});})();"
+        evalJs(js) { BrowserControl.setResult(it) }
+      }
+      "wait" -> { BrowserControl.setResult("waited") }
+      else -> {
+        BrowserControl.setResult("unknown_browser_action:${cmd.action}")
+      }
+    }
+    BrowserControl.setPage(web.url ?: BrowserControl.pageUrl(), web.title ?: BrowserControl.pageTitle())
+  }
+
+  private fun evalJs(js: String, cb: (String) -> Unit) {
+    try {
+      web.evaluateJavascript(js) { raw -> main.post { cb(unquoteJs(raw)) } }
+    } catch (e: Exception) { cb("error:${e.message}") }
   }
 
   private fun unquoteJs(raw: String?): String {
