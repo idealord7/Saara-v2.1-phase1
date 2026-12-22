@@ -108,6 +108,9 @@ class VoiceService : Service() {
   private var cam: CamShare? = null
   private var screen: ScreenShare? = null
   @Volatile private var screenStartingUntil: Long = 0L
+  @Volatile private var oneShotScreenCapture = false
+  fun beginOneShotScreenCapture() { oneShotScreenCapture = true; try { fg() } catch (_: Exception) {} }
+  fun endOneShotScreenCapture() { oneShotScreenCapture = false; try { fg() } catch (_: Exception) {} }
   @Volatile private var lastScreenStopReason: String = ""
   @Volatile private var screenAuto = false
   private val screenAutoStop = Runnable { if (Bus.screenOn && screenAuto) stopScreen(true, "auto_timeout") }
@@ -1617,7 +1620,7 @@ class VoiceService : Service() {
         var t = 0
         if (captureRunning && micEnabled && has(Manifest.permission.RECORD_AUDIO)) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         if (Bus.camOn && has(Manifest.permission.CAMERA)) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        if (Bus.screenOn) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (Bus.screenOn || oneShotScreenCapture) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         if (t == 0 && Build.VERSION.SDK_INT >= 34) t = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         if (t == 0) t = if (has(Manifest.permission.RECORD_AUDIO)) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
         if (t == 0) { Bus.add("system", "No foreground service type available.", true); stopSelf(); return }
@@ -1873,7 +1876,7 @@ class VoiceService : Service() {
     }
     // Keep a short grace window after successful start so bubble dock/hide callbacks
     // triggered by the permission flow don't immediately stop the new projection.
-    screenStartingUntil = System.currentTimeMillis() + 2500L
+    screenStartingUntil = System.currentTimeMillis() + 8000L
     Bus.add("system", if (auto) "Done: Screen sharing on for this task" else "Done: Screen sharing on", true)
     Bus.diag("screen", "Live screen frames are being sent to Gemini.")
     if (auto) armScreenAuto(300_000L)

@@ -1622,7 +1622,7 @@ ${ref.take(12000)}"""
         rowScr.addView(btn("OCR / Autofill extract", SURF2) { if (Bus.running) startActivity(Intent(this, ScreenAskActivity::class.java).putExtra("mode","ocr").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) else toast("Start Saara first") }, LinearLayout.LayoutParams(0,-2,1f))
         scr.addView(rowScr)
         val markersRow = LinearLayout(this); markersRow.gravity = Gravity.CENTER_VERTICAL
-        markersRow.addView(tv("Show numbered hit-map markers (overlay)", 14f, TXT), LinearLayout.LayoutParams(0, -2, 1f))
+        markersRow.addView(tv("Overlay element label numbering (hit-map markers)", 14f, TXT), LinearLayout.LayoutParams(0, -2, 1f))
         val swMarkers = Switch(this); swMarkers.isChecked = Prefs.on(this, "f_marker_overlay", false)
         swMarkers.setOnCheckedChangeListener { _, on -> Prefs.plain(this).edit().putBoolean("f_marker_overlay", on).apply() }
         markersRow.addView(swMarkers); scr.addView(markersRow)

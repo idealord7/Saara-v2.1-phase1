@@ -316,7 +316,12 @@ object Tools {
               if (sec != null) {
                 "Screen scan blocked: $sec"
               } else {
-                val bytes = try { ScreenCapture.captureOnce(c, code, data) } catch (_: Exception) { null }
+                val bytes = try {
+                  try { VoiceService.instance?.beginOneShotScreenCapture() } catch (_: Exception) {}
+                  ScreenCapture.captureOnce(c, code, data)
+                } catch (_: Exception) { null } finally {
+                  try { VoiceService.instance?.endOneShotScreenCapture() } catch (_: Exception) {}
+                }
                 if (bytes == null || bytes.isEmpty()) {
                   "Screen scan failed: could not capture current screen (may be FLAG_SECURE/protected or capture unavailable). No retry loop started."
                 } else {
