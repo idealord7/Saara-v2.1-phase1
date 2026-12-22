@@ -51,6 +51,7 @@ object Tools {
 {"name":"stop_screen_share","description":"Stop live screen sharing when the task no longer needs to see the screen.","parameters":{"type":"OBJECT","properties":{}}},
 {"name":"capture_screen_context","description":"Capture current screen once (with user permission prompt if needed) and return/summarize what is on screen: active app, forms, chats, invoices, errors, and suggested next steps.","parameters":{"type":"OBJECT","properties":{"mode":{"type":"STRING","description":"context|ocr"}}}},
 {"name":"screen_ocr_extract","description":"Capture screen and extract structured form/invoice/bill fields as JSON/text. Use before autofill or when user asks to read details from screen.","parameters":{"type":"OBJECT","properties":{}}},
+{"name":"scan_screen_codes","description":"One-shot explicit scan of current screen for QR/barcode. NEVER run continuously. Use only when user asks to scan/read QR/barcode on screen. Returns decoded values and type-specific next actions.","parameters":{"type":"OBJECT","properties":{"source":{"type":"STRING","description":"screen (default)"},"mode":{"type":"STRING","description":"one_shot (default)"}}}},
 {"name":"camera_vision","description":"Camera Vision actions. action: open (open Camera Vision screen), describe (open Camera Vision and describe), list_faces, delete_face (id or label), remember_face (opens Camera Vision; user must label explicitly), set_appsheet_webhook (url), get_appsheet_webhook, analyze_invoice_prompt, analyze_daybook_prompt. Face enrollment is local and consent-based. Financial/AppSheet writes require confirmation before external submission.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"label":{"type":"STRING"},"id":{"type":"NUMBER"},"url":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}},
 {"name":"shop_record","description":"Shop-owner ledger. kind = purchase (price the user BOUGHT stock at), sale (price SOLD at), cancellation (cancelled / returned order, price = refunded unit price), price (list or MRP price note). item, price per unit, qty, party = supplier or customer name, note.","parameters":{"type":"OBJECT","properties":{"item":{"type":"STRING"},"kind":{"type":"STRING"},"price":{"type":"NUMBER"},"qty":{"type":"NUMBER"},"party":{"type":"STRING"},"note":{"type":"STRING"}},"required":["item","kind","price"]}},
 {"name":"shop_report","description":"Read the shop ledger: purchase / sale prices, quantities, cancellations and margin per item. item optional (empty = all items).","parameters":{"type":"OBJECT","properties":{"item":{"type":"STRING"}}}},
@@ -299,6 +300,63 @@ object Tools {
           else if (!Bus.running) "Saara is not started. Ask the user to tap Start, then try again."
           else if (!canLaunch(c)) LAUNCH_HINT
           else { launch(c, Intent(c, ScreenAskActivity::class.java).putExtra("mode", "ocr")); "screen OCR prompt opened; after Allow Saara will extract structured fields" }
+        }
+        "scan_screen_codes" -> {
+          val mode = a.optString("mode", "one_shot").ifBlank { "one_shot" }
+          val vs = VoiceService.instance
+          val code = vs?.cachedScreenPermCode() ?: 0
+          val data = vs?.cachedScreenPermData()
+          when {
+            !Prefs.on(c, "f_share", true) -> off("Camera & screen sharing")
+            !Bus.running -> "Saara is not started. Ask the user to tap Start, then try again."
+            code == 0 || data == null -> "Screen QR/barcode scan unavailable: screen sharing/capture permission not active. Ask user to allow screen sharing once (Share screen), then run scan again. No background scanning started."
+            else -> {
+              val sec = try { SaaraAccessibility.instance?.sensitiveScreenBlockReason() } catch (_: Exception) { null }
+              if (sec != null) {
+                "Screen scan blocked: $sec"
+              } else {
+                val bytes = try { ScreenCapture.captureOnce(c, code, data) } catch (_: Exception) { null }
+                if (bytes == null || bytes.isEmpty()) {
+                  "Screen scan failed: could not capture current screen (may be FLAG_SECURE/protected or capture unavailable). No retry loop started."
+                } else {
+                  val bmp = try { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) } catch (_: Exception) { null }
+                  if (bmp == null) "Screen scan failed: captured frame could not be decoded."
+                  else {
+                    val results = try { ScreenCodeScanner.scanBitmap(bmp, mode) } finally { try { bmp.recycle() } catch (_: Exception) {} }
+                    if (results.isEmpty()) "No QR/barcode found on current screen (one-shot scan completed)."
+                    else {
+                      val sb = StringBuilder()
+                      sb.append("QR/Barcode scan (one-shot): ").append(results.size).append(" result(s)\n")
+                      results.forEachIndexed { i, r ->
+                        sb.append(i + 1).append(") [").append(r.format).append("/").append(r.payloadKind).append("] ").append(r.rawValue.take(500)).append('\n')
+                        when (r.payloadKind) {
+                          "UPI_PAYMENT" -> {
+                            val uri = r.rawValue.trim()
+                            val payee = Regex("""(?:^|[?&])pn=([^&]+)""").find(uri)?.groupValues?.getOrNull(1)?.let { android.net.Uri.decode(it) } ?: "(unknown)"
+                            val amt = Regex("""(?:^|[?&])am=([^&]+)""").find(uri)?.groupValues?.getOrNull(1)?.let { android.net.Uri.decode(it) } ?: "(not specified)"
+                            sb.append("   ACTION (confirmation required, no auto-launch): Payee=").append(payee).append(" Amount=").append(amt)
+                              .append(" | Options: [Open UPI App] [Copy] [Cancel]. Payment/sensitive gate applies (default OFF) and per-action approval required.\n")
+                            Bus.add("system", "QR Payment detected (confirmation required). Payee: $payee, Amount: $amt. No app opened automatically. Reply 'Open UPI app for scanned QR' to proceed with explicit confirmation, or 'Copy scanned QR'.", true)
+                          }
+                          "URL" -> {
+                            sb.append("   ACTION: [Open in Browser] [Copy Link] [Dismiss]. URL=").append(r.rawValue.take(300)).append('\n')
+                            Bus.add("system", "QR URL detected: ${r.rawValue.take(300)}\nActions: Open in Browser / Copy Link / Dismiss (no auto-open).", true)
+                          }
+                          "CONTACT", "WIFI", "STRUCTURED", "APP_DEEPLINK" -> {
+                            sb.append("   ACTION: type-specific prompt available. [Open/Use with confirmation] [Copy] [Dismiss].\n")
+                            Bus.add("system", "QR/Barcode (${r.payloadKind}) detected: ${r.rawValue.take(300)}\nActions: Copy / Open (with confirmation) / Dismiss.", true)
+                          }
+                          else -> { sb.append("   ACTION: extracted text only. [Copy]\n") }
+                        }
+                      }
+                      sb.append("Note: one-shot scan only; no background scanning.")
+                      sb.toString().trim()
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
         "shop_record" -> {
           val kind = a.optString("kind").lowercase().let { k -> when { k.startsWith("pur") || k.startsWith("buy") || k.startsWith("bought") -> "purchase"; k.startsWith("sal") || k.startsWith("sell") || k.startsWith("sold") -> "sale"; k.startsWith("can") || k.startsWith("ret") || k.startsWith("ref") -> "cancellation"; else -> "price" } }
