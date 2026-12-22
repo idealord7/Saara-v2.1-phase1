@@ -77,16 +77,17 @@ class ChatHeadOverlay(
   fun isDocked(): Boolean = edgeHidden
   fun dockToEdgeForInactive() {
     try {
-      val v = bubble ?: return
-      val lp = v.layoutParams as? WindowManager.LayoutParams ?: return
+      val v = bubbleView ?: return
+      val lp = (bubbleLp ?: (v.layoutParams as? WindowManager.LayoutParams)) ?: return
       edgeHidden = true
-      val dm = c.resources.displayMetrics
-      val w = dm.widthPixels
+      val w = ctx.resources.displayMetrics.widthPixels
       val size = lp.width.takeIf { it > 0 } ?: dp(56)
       val toRight = lp.x >= (w - size) / 2
       lp.x = if (toRight) w - dp(18) else -(size - dp(18))
       wm.updateViewLayout(v, lp)
+      bubbleLp = lp
       v.alpha = 0.55f
+      callbacks.onAnchorChanged()
     } catch (_: Exception) {}
   }
   private val panelWidth get() = min(sw - panelMargin * 2, dp(360))

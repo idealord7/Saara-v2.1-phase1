@@ -141,7 +141,6 @@ class VoiceService : Service() {
           try { stopIdleWakeEngine(); stopCapture() } catch (_: Exception) {}
           try { Bus.setStatus("Inactive · tap bubble or say wake phrase") } catch (_: Exception) {}
           try { chatHead?.dockToEdgeForInactive() } catch (_: Exception) {}
-          try { Bus.sessionFresh = true } catch (_: Exception) {}
         }
       } catch (_: Exception) {}
       try { main.postDelayed(this, 30_000L) } catch (_: Exception) {}
