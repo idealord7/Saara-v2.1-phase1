@@ -86,6 +86,7 @@ class VoiceService : Service() {
   @Volatile private var lastHeardAt = 0L
   @Volatile private var lastReplyNorm = ""
   @Volatile private var lastReplyAt = 0L
+  @Volatile private var activeSaaraTurnId: String = ""
   @Volatile var muted = false
   @Volatile var isSaraActive = false
   @Volatile private var micEnabled = true
@@ -180,10 +181,18 @@ class VoiceService : Service() {
   private val endToEndWatchdog = Runnable {
     try {
       val goal = lastTaskNote.trim()
-      if (!running || !isSaraActive || goal.isBlank()) return@Runnable
-      if (TaskCompletion.classify(goal) != TaskCompletion.Mode.END_TO_END) return@Runnable
+      val run = try { TaskRunStore.get(this) } catch (_: Exception) { null }
       val idleMs = System.currentTimeMillis() - lastToolCompletedAt
-      if (idleMs < 18_000L) return@Runnable
+      val fire = WatchdogGuard.shouldFire(
+        running = running,
+        saraActive = isSaraActive,
+        goal = goal,
+        mode = TaskCompletion.classify(goal),
+        runStatus = run?.status,
+        runGoal = run?.goal,
+        idleMs = idleMs
+      )
+      if (!fire) return@Runnable
       if (TaskControl.isStop(Bus.lastUser)) return@Runnable
       val shareDropped = !Bus.screenOn
       val msg = if (shareDropped) {
@@ -984,6 +993,7 @@ class VoiceService : Service() {
   private fun handleHeardText(raw: String) {
     val heard = raw.trim()
     if (heard.isBlank()) return
+    if (AsrGuard.isStrayTranscript(heard)) { Bus.diag("asr", "Dropped stray transcript: ${heard.take(40)}"); return }
     val now = System.currentTimeMillis()
     val norm = normForCompare(heard)
     // Echo/self-voice guards and barge-in.
@@ -2157,6 +2167,10 @@ class VoiceService : Service() {
         sc.optJSONObject("outputTranscription")?.let {
           val txt = it.optString("text")
           if (txt.isNotBlank()) {
+            if (activeSaaraTurnId.isBlank()) {
+              activeSaaraTurnId = "saara_" + System.currentTimeMillis() + "_" + (1000..9999).random()
+              Bus.beginSaaraTurn(activeSaaraTurnId)
+            }
             val last = synchronized(Bus) { val m = Bus.msgs.lastOrNull(); if (m != null && m.role == "saara") m.text else "" }
             val add = when {
               last.isEmpty() -> txt
@@ -2165,7 +2179,7 @@ class VoiceService : Service() {
               txt.length < last.length && last.startsWith(txt) -> ""
               else -> txt
             }
-            if (add.isNotEmpty()) Bus.add("saara", add, last.isEmpty())
+            if (add.isNotEmpty()) Bus.appendSaaraTurn(activeSaaraTurnId, add)
             val shown = synchronized(Bus) { val m = Bus.msgs.lastOrNull(); if (m != null && m.role == "saara") m.text else "" }
             val rn = normForCompare(if (shown.isNotBlank()) shown else txt)
             if (rn.isNotEmpty()) { lastReplyNorm = rn; lastReplyAt = System.currentTimeMillis() }
@@ -2174,6 +2188,8 @@ class VoiceService : Service() {
         if (sc.optBoolean("interrupted")) { stopSpeaking(); Bus.diag("voice", "Interrupted."); resetSessionTimerIfActive() }
         if (sc.optBoolean("turnComplete")) {
           speakingUntil = minOf(speakingUntil, System.currentTimeMillis() + 180L); selfEchoUntil = maxOf(selfEchoUntil, System.currentTimeMillis() + 350L)
+          Bus.finalizeSaaraTurn(activeSaaraTurnId)
+          activeSaaraTurnId = ""
           Bus.endTurn(); armScreenAuto(6000L)
           resetSessionTimerIfActive()
           noteSession(status = if (isSaraActive) "active_idle" else "idle", lastStep = "assistant turn complete", pending = lastTaskNote.ifBlank { "await next user input" })
