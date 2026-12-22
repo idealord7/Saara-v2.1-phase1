@@ -389,7 +389,7 @@ class MainActivity : AppCompatActivity() {
     drawerSection(parent, "QUICK ACTIONS")
     drawerRow(parent, "🧾", "Terminal / Logs", "Diagnostics and runtime logs", { showDiagnosticsDialog() })
     drawerRow(parent, "🎮", "UI & Game Lab", "Gestures, hit-map, markers, UI actions", { openSettingsCategory("Screen & Automation") })
-    drawerRow(parent, "🌐", "Browser / Web", "Internal browser, web tasks, research", { closeDrawer(); startActivity(Intent(this, InternalBrowserActivity::class.java)) })
+    drawerRow(parent, "🌐", "Browser / Web", "Internal browser, web tasks, research", { toggleDrawer(false); startActivity(Intent(this, InternalBrowserActivity::class.java)) })
     drawerRow(parent, "♿", "Accessibility", "Open accessibility service settings", { try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) { toast("Accessibility settings unavailable") } })
 
     drawerSection(parent, "SYSTEM")
