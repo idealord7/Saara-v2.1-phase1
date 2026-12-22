@@ -332,6 +332,56 @@ class MainActivity : AppCompatActivity() {
     when (i) { 1 -> { rebuildLearning() }; 2 -> rebuildTasks(); 3 -> { rebuildSettings(force = true); refresh() } }
   }
 
+  private fun showRestrictedSettingsHelp() {
+    fun buildStatusView(): Pair<LinearLayout, () -> Unit> {
+      val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(12), dp(18), dp(4)) }
+      val title = tv("Why this is needed", 13f, TXT, true)
+      val expl = tv("On Android 13+ sideloaded/non-Play builds, Android may block Accessibility from being enabled until you allow restricted settings for Saara in App Info. This is an Android safety gate. Saara cannot bypass it automatically.", 12f, SUB)
+      val statusTitle = tv("Live status", 13f, TXT, true)
+      val statusBody = tv("", 12f, SUB)
+      val hint = tv("", 12f, WARN)
+      box.addView(title); box.addView(expl)
+      box.addView(statusTitle, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(12) })
+      box.addView(statusBody); box.addView(hint)
+      val refresh = {
+        val st = RestrictedSettingsSupport.status(a11yOn(), Settings.canDrawOverlays(this), android.os.Build.VERSION.SDK_INT)
+        statusBody.text = "Accessibility enabled: ${st.accessibilityEnabled}\nOverlay granted: ${st.overlayGranted}\nRestricted settings likely blocked: ${st.restrictedSettingsLikelyBlocked}"
+        hint.text = st.summary
+      }
+      refresh()
+      return box to refresh
+    }
+
+    val (view, refresh) = buildStatusView()
+    val d = AlertDialog.Builder(this)
+      .setTitle("Grant Restricted Permission")
+      .setView(view)
+      .setPositiveButton("Re-check", null)
+      .setNegativeButton("Close", null)
+      .setNeutralButton("App Info", null)
+      .create()
+    d.setOnShowListener {
+      d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { refresh(); toast("Status refreshed") }
+      d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+        try { startActivity(Intent(RestrictedSettingsSupport.appDetailsAction(), Uri.parse(RestrictedSettingsSupport.appDetailsUri(packageName))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { toast("App Info unavailable") }
+      }
+    }
+    d.show()
+    // Add extra actions below standard buttons using a follow-up action bar in the view.
+    val actions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, 0) }
+    actions.addView(btn("Open Accessibility Settings", SURF2) {
+      try { startActivity(Intent(RestrictedSettingsSupport.accessibilityAction()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { toast("Accessibility settings unavailable") }
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+    actions.addView(btn("Copy ADB / Shizuku helper", SURF2) {
+      try {
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Saara restricted settings helper", RestrictedSettingsSupport.adbHelperText(packageName)))
+        toast("Helper copied")
+      } catch (_: Exception) { toast("Copy failed") }
+    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+    view.addView(actions)
+  }
+
   // ---------- CHAT ----------
   private fun showDiagnosticsDialog() {
     val lines = Bus.diagSnapshot(120)
@@ -390,7 +440,8 @@ class MainActivity : AppCompatActivity() {
     drawerRow(parent, "🧾", "Terminal / Logs", "Diagnostics and runtime logs", { showDiagnosticsDialog() })
     drawerRow(parent, "🎮", "UI & Game Lab", "Gestures, hit-map, markers, UI actions", { openSettingsCategory("Screen & Automation") })
     drawerRow(parent, "🌐", "Browser / Web", "Internal browser, web tasks, research", { toggleDrawer(false); startActivity(Intent(this, InternalBrowserActivity::class.java)) })
-    drawerRow(parent, "♿", "Accessibility", "Open accessibility service settings", { try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) { toast("Accessibility settings unavailable") } })
+    drawerRow(parent, "♿", "Accessibility", "Open accessibility service settings", { try { startActivity(Intent(RestrictedSettingsSupport.accessibilityAction()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { toast("Accessibility settings unavailable") } })
+    drawerRow(parent, "🔓", "Grant Restricted Permission", "Fix Android restricted-settings block for Accessibility", { toggleDrawer(false); showRestrictedSettingsHelp() })
 
     drawerSection(parent, "SYSTEM")
     drawerRow(parent, "⚙️", "Settings", "All grouped settings", { select(3) })
@@ -1831,7 +1882,7 @@ ${ref.take(12000)}"""
 
     // ---- PERMISSIONS / MEMORY & DATA ----
     addCategory("Permissions & Access", "Permissions & Access", "All required permissions and system access in one place.", listOf(
-      arrayOf("permissions system readiness notification listener accessibility overlay battery optimization phone sms contacts call log", "permission", "ready", "battery", "accessibility", "overlay") to { r ->
+      arrayOf("permissions system readiness notification listener accessibility overlay battery optimization phone sms contacts call log restricted settings grant restricted permission app info allow restricted settings sideloaded", "permission", "ready", "battery", "accessibility", "overlay", "restricted") to { r ->
         val ready = card(r)
         fun statusRow(label: String, ok: Boolean, actionLabel: String, action: () -> Unit): View {
           val row = LinearLayout(this); row.gravity = Gravity.CENTER_VERTICAL; row.setPadding(0, dp(6), 0, dp(6))
@@ -1850,7 +1901,14 @@ ${ref.take(12000)}"""
               ready.addView(tv("Permissions & System Readiness", 16f, bold = true))
               ready.addView(tv("Live status and one-tap shortcuts for required system access.", 12f, SUB))
               ready.addView(statusRow("Notification Listener", notifOn(), "Open") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) })
-              ready.addView(statusRow("Accessibility Service", a11yOn(), "Open") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+              ready.addView(statusRow("Accessibility Service", a11yOn(), "Open") { try { startActivity(Intent(RestrictedSettingsSupport.accessibilityAction()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { toast("Accessibility settings unavailable") } })
+              val grantRow = LinearLayout(this); grantRow.gravity = Gravity.CENTER_VERTICAL; grantRow.setPadding(0, dp(6), 0, dp(6))
+              val grantCol = LinearLayout(this); grantCol.orientation = LinearLayout.VERTICAL
+              grantCol.addView(tv("Grant Restricted Permission", 14f, TXT, true))
+              grantCol.addView(tv("If Android blocks Accessibility on sideloaded build, allow restricted settings from App Info.", 12f, SUB))
+              grantRow.addView(grantCol, LinearLayout.LayoutParams(0, -2, 1f))
+              grantRow.addView(btn("Guide", SURF2) { showRestrictedSettingsHelp() }, LinearLayout.LayoutParams(-2, -2))
+              ready.addView(grantRow)
               ready.addView(statusRow("Overlay permission", Settings.canDrawOverlays(this), "Open") { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) })
               val pm = getSystemService(PowerManager::class.java)
               val battOk = try { pm?.isIgnoringBatteryOptimizations(packageName) == true } catch (_: Exception) { false }
