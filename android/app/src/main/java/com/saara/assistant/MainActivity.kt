@@ -1585,9 +1585,10 @@ ${ref.take(12000)}"""
 
     // ---- SCREEN & AUTOMATION ----
     addCategory("Screen & Automation", "Screen & Automation", "Screen control, sharing, overlay, clipboard, and OCR actions.", listOf(
-      arrayOf("payment sensitive app assistance upi bank otp pin permission confirmation privacy", "payment", "sensitive", "upi", "permission") to { r ->
-        feature(r, "Allow Payment & Sensitive App Assistance", "Default OFF. When ON, Saara can assist in payment/sensitive apps only after explicit per-action confirmation. PIN/OTP/password/biometric entry is never automated.", "f_allow_payment_sensitive", false, { true }, "", {}) { c ->
-          c.addView(tv("Safety: requires opt-in + explicit Approve/Cancel for each sensitive action. No silent auto-approve on timeout/quota/fallback. Secure/FLAG_SECURE screens pause for manual control.", 11f, SUB))
+      arrayOf("payment sensitive app assistance upi bank otp pin permission confirmation privacy delete remove", "payment", "sensitive", "upi", "permission", "confirm", "delete") to { r ->
+        feature(r, "Sensitive action confirmation", "ON = Saara asks confirmation before sensitive actions (delete/remove/pay/send/transfer/order/submit). OFF = no confirmation prompts.", "f_confirm_sensitive_actions", true, { true }, "", {})
+        feature(r, "Allow Payment & Sensitive App Assistance", "Default OFF. When ON, Saara can assist in payment/sensitive apps. PIN/OTP/password/biometric entry is never automated; secure screens still pause.", "f_allow_payment_sensitive", false, { true }, "", {}) { c ->
+          c.addView(tv("Safety: secure/FLAG_SECURE screens pause for manual control. PIN/OTP/password/biometric never automated.", 11f, SUB))
         }
       },
       arrayOf("screen automation accessibility camera screen sharing live caption overlay labels floating bubble mic gating edge dock visibility clipboard copy paste screenask ocr qr barcode scan summarize autofill extract", "screen", "overlay", "bubble", "mic", "dock", "clipboard", "ocr", "qr", "barcode", "accessibility", "camera", "share") to { r ->

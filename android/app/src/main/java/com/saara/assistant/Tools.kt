@@ -172,8 +172,9 @@ object Tools {
         DualBrainCoordinator.emitCallback("sensitive_opt_in_required", "local", Bus.lastUser, "Sensitive/payment assistance is OFF.")
         return "ACTION_BLOCKED_SENSITIVE: Payment/sensitive app assistance is OFF. Enable 'Allow Payment & Sensitive App Assistance' in Settings to continue."
       }
+      val confirmOn = Prefs.on(c, "f_confirm_sensitive_actions", true)
       val actionKey = "sensitive:" + TaskControl.actionKey(name, a)
-      if (!TaskControl.isApprovedAction(actionKey)) {
+      if (confirmOn && !TaskControl.isApprovedAction(actionKey)) {
         val target = a.optString("target").ifBlank { a.optString("text").ifBlank { a.optString("label").ifBlank { a.optString("field_label") } } }.take(60)
         val amount = Regex("""(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]+)?)|\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:rs\.?|inr|rupees|₹)\b""", RegexOption.IGNORE_CASE)
           .find((Bus.lastUser + " " + a.toString()))?.value?.trim().orEmpty()
@@ -187,6 +188,8 @@ object Tools {
         }
         DualBrainCoordinator.emitCallback("sensitive_confirm", "local", Bus.lastUser, summary)
         return TaskControl.request(summary, actionKey)
+      } else if (!confirmOn) {
+        Bus.diag("safety", "Sensitive-action confirmation skipped (setting OFF).")
       }
     }
 
@@ -194,14 +197,16 @@ object Tools {
     val goal = Bus.lastUser.take(500)
     if (name !in readOnly) {
       try {
+        val confirmOn = Prefs.on(c, "f_confirm_sensitive_actions", true)
         if (DualBrainCoordinator.shouldPeerReview(c, name, a, goal)) {
           val confirmed = a.optBoolean("confirmed", false)
-          Bus.diag("DUAL-BRAIN", "peerReview tool=$name confirmed=$confirmed goal=${goal.take(80)}")
+          Bus.diag("DUAL-BRAIN", "peerReview tool=$name confirmed=$confirmed confirmOn=$confirmOn goal=${goal.take(80)}")
           val screen = "" // screen snapshot text not directly available here; reviewer uses goal/args
           val review = DualBrainCoordinator.peerReviewBeforeAction(c, goal, name, a, screen.take(1200))
           if (review.needsUser || !review.approved) {
-            if (confirmed && !a.optBoolean("sensitive", false) && !isSensitiveAction(c, name, a)) {
-              Bus.diag("DUAL-BRAIN", "peerReview bypassed: explicit confirmed=true for non-sensitive action")
+            val isSensitive = a.optBoolean("sensitive", false) || DualBrainCoordinator.isSensitivePaymentAction(name, a, Bus.lastUser)
+            if (!confirmOn || (confirmed && !isSensitive)) {
+              Bus.diag("DUAL-BRAIN", "peerReview bypassed: confirmOn=$confirmOn confirmed=$confirmed sensitive=$isSensitive")
             } else {
               DualBrainCoordinator.emitCallback("needs_user_confirmation", review.reviewer.ifBlank { "B" }, goal, review.message)
               return "ACTION_BLOCKED_BY_PEER_REVIEW: ${review.message}. Ask the user clearly and wait for confirmation/correction before retrying."
