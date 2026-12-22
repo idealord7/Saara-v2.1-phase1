@@ -1543,7 +1543,12 @@ class VoiceService : Service() {
               }
               // Fallback: stream for inputTranscription wake detection only; handle() suppresses Gemini responses/actions in idle.
               if (!geminiReady) continue
-              if (echoWindow) continue
+              if (echoWindow) {
+                var sum = 0.0; var peak = 0; var i2 = 0
+                while (i2 < scount) { val v = kotlin.math.abs(shorts[i2].toInt()); if (v > peak) peak = v; sum += (v * v).toDouble(); i2++ }
+                val rms = kotlin.math.sqrt(sum / kotlin.math.max(1, scount))
+                if (rms < 1800.0 && peak < 4500) continue
+              }
               if (onlyUser && shouldRejectNonUserVoice("wake_audio", manualBypass = isManualVoiceBypassActive())) continue
               val socket = ws ?: continue
               val chunk = ByteArray(n)
@@ -1558,12 +1563,19 @@ class VoiceService : Service() {
             }
             if (!geminiReady) continue
             val bargeInEnabled = Prefs.on(this@VoiceService, "f_barge_in", true)
-            // Always listen while mic is ON during thinking/action. But suppress self-echo while Saara is speaking.
+            // Keep listening during actions/thinking; during Saara playback allow barge-in only on strong user speech.
             if (echoWindow) {
-              // Prevent self-hearing loop from TTS/playback. (Barge-in can be handled after echo window.)
-              continue
+              if (!bargeInEnabled) continue
+              var sum = 0.0; var peak = 0
+              var i2 = 0
+              while (i2 < scount) {
+                val v = kotlin.math.abs(shorts[i2].toInt()); if (v > peak) peak = v; sum += (v * v).toDouble(); i2++
+              }
+              val rms = kotlin.math.sqrt(sum / kotlin.math.max(1, scount))
+              // Block speaker echo; allow likely real nearby user interruption.
+              if (rms < 1800.0 && peak < 4500) continue
             }
-            if (onlyUser && UserVoiceProfile.verifyAllInputsEnabled(this@VoiceService)) {
+            if (onlyUser && UserVoiceProfile.verifyAllInputsEnabled(this@VoiceService) && !echoWindow) {
               if (shouldRejectNonUserVoice(if (isSaraActive) "live_audio" else "wake_audio", manualBypass = isManualVoiceBypassActive())) {
                 continue
               }
