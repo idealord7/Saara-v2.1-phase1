@@ -1543,7 +1543,7 @@ class VoiceService : Service() {
               }
               // Fallback: stream for inputTranscription wake detection only; handle() suppresses Gemini responses/actions in idle.
               if (!geminiReady) continue
-              // Keep listening even during echo/action windows when mic is ON (user-requested always-listen).
+              if (echoWindow) continue
               if (onlyUser && shouldRejectNonUserVoice("wake_audio", manualBypass = isManualVoiceBypassActive())) continue
               val socket = ws ?: continue
               val chunk = ByteArray(n)
@@ -1558,18 +1558,16 @@ class VoiceService : Service() {
             }
             if (!geminiReady) continue
             val bargeInEnabled = Prefs.on(this@VoiceService, "f_barge_in", true)
-            // User requested always-listen while mic is ON (speaking/thinking/action included).
-            // AEC/NS/AGC reduce echo; barge-in stays enabled by default.
-            if (echoWindow && !bargeInEnabled) {
-              // still allow if mic is explicitly on and user wants continuous input; default bargeInEnabled is true
+            // Always listen while mic is ON during thinking/action. But suppress self-echo while Saara is speaking.
+            if (echoWindow) {
+              // Prevent self-hearing loop from TTS/playback. (Barge-in can be handled after echo window.)
               continue
             }
-            if (onlyUser && UserVoiceProfile.verifyAllInputsEnabled(this@VoiceService) && !echoWindow) {
+            if (onlyUser && UserVoiceProfile.verifyAllInputsEnabled(this@VoiceService)) {
               if (shouldRejectNonUserVoice(if (isSaraActive) "live_audio" else "wake_audio", manualBypass = isManualVoiceBypassActive())) {
                 continue
               }
             }
-            // Do not block audio during echoWindow/action/thinking when mic is ON.
             val socket = ws ?: continue
             val chunk = ByteArray(n)
             System.arraycopy(buf, 0, chunk, 0, n)
