@@ -77,6 +77,54 @@ object Bus {
   fun listen(f: () -> Unit) { ls.add(f) }
   fun unlisten(f: () -> Unit) { ls.remove(f) }
 
+  @Volatile private var activeSaaraMsgId: Long = -1L
+  @Volatile private var activeSaaraTurnId: String = ""
+
+  fun beginSaaraTurn(turnId: String): Long {
+    synchronized(this) {
+      activeSaaraTurnId = turnId
+      activeSaaraMsgId = -1L
+      ended = false
+      lastRole = "saara"
+    }
+    return -1L
+  }
+
+  fun appendSaaraTurn(turnId: String, text: String) {
+    if (isChatNoise("saara", text)) { diag("saara", text); return }
+    synchronized(this) {
+      if (turnId.isNotBlank() && activeSaaraTurnId != turnId) {
+        // stale turn chunk; ignore to avoid split/dup bubble
+        if (activeSaaraTurnId.isBlank()) { activeSaaraTurnId = turnId; activeSaaraMsgId = -1L }
+      }
+      val last = msgs.lastOrNull()
+      val canUpdate = activeSaaraMsgId > 0L && last != null && last.role == "saara" && last.id == activeSaaraMsgId
+      if (canUpdate) {
+        last!!.text += text
+        try { db?.chatUpdate(last.id, last.text) } catch (_: Exception) {}
+      } else {
+        val now = System.currentTimeMillis()
+        val id = try { db?.chatInsert("saara", text, now) ?: ++fallbackId } catch (_: Exception) { ++fallbackId }
+        val msg = Msg(id, "saara", text, now)
+        msgs.add(msg)
+        activeSaaraMsgId = id
+      }
+      lastRole = "saara"; ended = false
+      while (msgs.size > 300) msgs.removeAt(0)
+    }
+    fire()
+  }
+
+  fun finalizeSaaraTurn(turnId: String = "") {
+    synchronized(this) {
+      if (turnId.isBlank() || activeSaaraTurnId == turnId || activeSaaraTurnId.isBlank()) {
+        ended = true
+        activeSaaraMsgId = -1L
+        activeSaaraTurnId = ""
+      }
+    }
+  }
+
   fun add(role: String, text: String, fresh: Boolean = false) {
     if (isChatNoise(role, text)) { diag(role, text); return }
     synchronized(this) {
@@ -114,4 +162,5 @@ object Bus {
     out.take(n)
   } catch (_: Exception) { emptyList() }
   private fun fire() { Handler(Looper.getMainLooper()).post { ls.forEach { it() } } }
+}
 }
