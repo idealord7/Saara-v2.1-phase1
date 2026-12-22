@@ -1590,10 +1590,11 @@ ${ref.take(12000)}"""
           c.addView(tv("Safety: requires opt-in + explicit Approve/Cancel for each sensitive action. No silent auto-approve on timeout/quota/fallback. Secure/FLAG_SECURE screens pause for manual control.", 11f, SUB))
         }
       },
-      arrayOf("screen automation accessibility camera screen sharing live caption overlay floating bubble mic gating edge dock visibility clipboard copy paste screenask ocr summarize autofill extract", "screen", "overlay", "bubble", "mic", "dock", "clipboard", "ocr", "accessibility", "camera", "share") to { r ->
+      arrayOf("screen automation accessibility camera screen sharing live caption overlay labels floating bubble mic gating edge dock visibility clipboard copy paste screenask ocr qr barcode scan summarize autofill extract", "screen", "overlay", "bubble", "mic", "dock", "clipboard", "ocr", "qr", "barcode", "accessibility", "camera", "share") to { r ->
         feature(r, "Screen automation (Accessibility)", "Read screen, tap/type/scroll in other apps.", "f_ui", true, { a11yOn() }, "Enable Accessibility", { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         feature(r, "Camera & screen sharing", "Allow live camera/screen frames and one-shot screen capture/OCR.", "f_share", true, { has(Manifest.permission.CAMERA) }, "Allow camera", { requestPermissions(arrayOf(Manifest.permission.CAMERA), 3) })
-        feature(r, "Live caption overlay", "Compact status/caption pill over other apps. When bubble is ON, caption stays beside bubble.", "f_overlay", true, { Settings.canDrawOverlays(this) }, "Allow overlay", { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) })
+        feature(r, "Live caption overlay (labels)", "Show/hide Saara overlay labels/caption pill over other apps. OFF = no overlay labels.", "f_overlay", true, { Settings.canDrawOverlays(this) }, "Allow overlay", { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) })
+        feature(r, "Screen QR/Barcode scan", "Allow explicit one-shot QR/barcode scan from current screen (only when you ask). No background scanning.", "f_screen_code_scan", true, { true }, "", {})
         feature(r, "Floating bubble", "Messenger-style chat head. Tap to open panel; drag to X to hide. When ON, Saara shows it on every start/trigger.", "f_bubble", false, { Settings.canDrawOverlays(this) }, "Allow overlay", { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }) { c ->
           c.addView(tv("Bubble size", 12f, SUB))
           val sizeLabel = tv("", 13f, TXT)
@@ -1692,6 +1693,8 @@ ${ref.take(12000)}"""
             "Smart form autofill" to "Maps user-given data to correct fields and fills step-by-step with validation.",
             "Clipboard read/write" to "Copy/paste helpers for faster data entry.",
             "OCR / ScreenAsk" to "Summarize screen or extract structured fields from current screen.",
+            "Screen QR/Barcode scan" to "Explicit one-shot QR/barcode read from screen (no background scan). Setting in Screen & Automation.",
+            "Overlay labels on/off" to "Show/hide live caption overlay labels. Setting in Screen & Automation.",
             "System controls" to "Back/Home/Recents/Notifications/Quick Settings/Screenshot/Split-screen (device-supported)."
           )),
           Triple("🧠", "AI Brain & Models", listOf(

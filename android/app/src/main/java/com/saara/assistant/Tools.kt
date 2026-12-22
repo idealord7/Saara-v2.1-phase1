@@ -307,6 +307,7 @@ object Tools {
           val code = vs?.cachedScreenPermCode() ?: 0
           val data = vs?.cachedScreenPermData()
           when {
+            !Prefs.on(c, "f_screen_code_scan", true) -> off("Screen QR/Barcode scan")
             !Prefs.on(c, "f_share", true) -> off("Camera & screen sharing")
             !Bus.running -> "Saara is not started. Ask the user to tap Start, then try again."
             code == 0 || data == null -> "Screen QR/barcode scan unavailable: screen sharing/capture permission not active. Ask user to allow screen sharing once (Share screen), then run scan again. No background scanning started."
