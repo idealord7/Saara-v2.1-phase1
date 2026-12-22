@@ -112,9 +112,41 @@ class VoiceService : Service() {
   fun beginOneShotScreenCapture() { oneShotScreenCapture = true; try { fg() } catch (_: Exception) {} }
   fun endOneShotScreenCapture() { oneShotScreenCapture = false; try { fg() } catch (_: Exception) {} }
   fun latestScreenFrame(): ByteArray? = screen?.latestFrame()
+
+  private fun noteUserActivity(reason: String = "activity") {
+    lastUserActivityAt = System.currentTimeMillis()
+    if (sessionInactive) {
+      sessionInactive = false
+      Bus.diag("session", "Session re-activated ($reason); fresh context.")
+      // Fresh session/topic after inactivity.
+      pendingCommand = null
+      lastTaskNote = ""
+      try { Bus.setStatus(if (ready) "Connected · ready" else "Starting") } catch (_: Exception) {}
+    }
+  }
   @Volatile private var lastScreenStopReason: String = ""
   @Volatile private var screenAuto = false
-  private val screenAutoStop = Runnable { if (Bus.screenOn && screenAuto) stopScreen(true, "auto_timeout") }
+  private val screenAutoStop = Runnable { /* disabled: screen share stays on until explicit stop or inactivity */ }
+  @Volatile private var lastUserActivityAt: Long = System.currentTimeMillis()
+  @Volatile private var sessionInactive: Boolean = false
+  private val inactivityMs: Long = 5 * 60 * 1000L
+  private val inactivityCheck = object : Runnable {
+    override fun run() {
+      try {
+        val idle = System.currentTimeMillis() - lastUserActivityAt
+        if (running && Bus.assistantOn && !sessionInactive && idle >= inactivityMs) {
+          sessionInactive = true
+          Bus.diag("session", "Session inactive after ${idle/1000}s; stopping screen/mic and parking bubble.")
+          try { if (Bus.screenOn) stopScreen(true, "session_inactive") } catch (_: Exception) {}
+          try { stopIdleWakeEngine(); stopCapture() } catch (_: Exception) {}
+          try { Bus.setStatus("Inactive · tap bubble or say wake phrase") } catch (_: Exception) {}
+          try { chatHead?.dockToEdgeForInactive() } catch (_: Exception) {}
+          try { Bus.sessionFresh = true } catch (_: Exception) {}
+        }
+      } catch (_: Exception) {}
+      try { main.postDelayed(this, 30_000L) } catch (_: Exception) {}
+    }
+  }
   // Reuse MediaProjection consent for active session to avoid repeated system popups.
   @Volatile private var screenPermCode: Int = 0
   @Volatile private var screenPermData: Intent? = null
@@ -427,6 +459,7 @@ class VoiceService : Service() {
   fun isMicOn(): Boolean = micEnabled && captureRunning
 
   fun toggleMic() {
+    noteUserActivity("mic_toggle")
     synchronized(micLock) {
       val now = SystemClock.elapsedRealtime()
       if (now - lastMicToggle < 800L) return
@@ -604,6 +637,7 @@ class VoiceService : Service() {
   }
 
   fun onExplicitTrigger() {
+    noteUserActivity("explicit_trigger")
     bubbleDismissedByUser = false
     markManualVoiceBypass("bubble_tap")
     ensureWsForTask("explicit_trigger")
@@ -752,15 +786,12 @@ class VoiceService : Service() {
       return
     }
 
-    // Docking to edge must only pause mic (to avoid accidental voice commands), not stop screen sharing/task.
+    // Docking to edge / bubble visibility must NOT stop screen sharing.
+    // Screen share is stopped only on explicit stop or inactivity timeout.
     if (present && docked) {
       Bus.diag("screen", "Bubble docked: screen sharing/task continues (mic paused only).")
-    } else if (ScreenShareGuard.shouldStopOnBubbleState(visible, Bus.screenOn, System.currentTimeMillis(), screenStartingUntil)) {
-      val reason = ScreenShareGuard.stopReasonForBubble(present)
-      Bus.diag("bubble", "Screen sharing stopped because bubble was ${if (!present) "hidden" else "docked to edge"} (reason=$reason).")
-      stopScreen(true, reason)
     } else if (!visible && Bus.screenOn) {
-      Bus.diag("screen", "Ignored bubble ${if (!present) "hide" else "dock"} during screen-share startup grace window.")
+      Bus.diag("screen", "Bubble hidden/docked: screen sharing continues.")
     }
     applyFeatureGates("bubble_state:${if (present) "present" else "gone"}:${if (docked) "docked" else "visible"}")
   }
@@ -884,6 +915,7 @@ class VoiceService : Service() {
   }
 
   private fun toggleScreenShareFromOverlay() {
+    noteUserActivity("screen_toggle")
     if (!Prefs.on(this, "f_share", true)) { Bus.add("system", "Camera & screen sharing is switched off in Settings > App features.", true); return }
     if (!running) { Bus.add("system", "Start Saara first, then share screen.", true); return }
     if (Bus.screenOn) { stopScreen(true, "user_toggle"); return }
@@ -1642,6 +1674,8 @@ class VoiceService : Service() {
 
   override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
     Bus.init(this)
+    try { main.removeCallbacks(inactivityCheck); main.postDelayed(inactivityCheck, 30_000L) } catch (_: Exception) {}
+    noteUserActivity("start_command:${i?.action ?: "start"}")
     maybeAnnounceUnfinishedTask()
     val wakeNoPhrase = i?.action == ACTION_WAKE || i?.getBooleanExtra(ASSISTANT_WAKE, false) == true
     val cmd = i?.getStringExtra(ASSISTANT_COMMAND)?.trim()?.takeIf { it.isNotEmpty() }
@@ -2361,7 +2395,7 @@ class VoiceService : Service() {
 
   override fun onDestroy() {
     running = false; ready = false; isSaraActive = false
-    main.removeCallbacks(sessionTimer); main.removeCallbacks(screenAutoStop); main.removeCallbacks(endToEndWatchdog)
+    main.removeCallbacks(sessionTimer); main.removeCallbacks(screenAutoStop); main.removeCallbacks(endToEndWatchdog); main.removeCallbacks(inactivityCheck)
     screenAuto = false; Bus.screenAuto = false
     stopIdleWakeEngine()
     stopCapture()
