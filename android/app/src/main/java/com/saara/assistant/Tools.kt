@@ -61,7 +61,7 @@ object Tools {
 {"name":"reply_notification","description":"Reply to an incoming notification by key/sender (WhatsApp, WhatsApp Business, Telegram, SMS app notifications, etc.). Use when user asks to reply to a received message/notification. If key is unknown, provide sender/name; tool will target latest matching cached notification. Works via Notification access without opening app.","parameters":{"type":"OBJECT","properties":{"key":{"type":"STRING"},"sender":{"type":"STRING"},"text":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["text"]}},
 {"name":"send_direct_message","description":"Send a message directly without opening apps when possible. channel: sms | whatsapp | whatsapp_business | telegram. target=contact name or number. For sms sends via SMS manager. For WhatsApp/Telegram uses latest notification reply action for that sender/chat (no app open) and reports if no replyable notification exists.","parameters":{"type":"OBJECT","properties":{"channel":{"type":"STRING"},"target":{"type":"STRING"},"text":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["channel","target","text"]}},
 {"name":"fetch_url","description":"Fetch a public webpage or Google Sheet shared as 'Anyone with the link' and return its readable text.","parameters":{"type":"OBJECT","properties":{"url":{"type":"STRING"}},"required":["url"]}},
-{"name":"web_assist","description":"Web research and guided web task execution. action: fetch (url) to read page, open (url, mode=webview|chrome, title) to open site, save_procedure (title, steps, url) to store reusable steps with dedupe, list_procedures (query), search_hint (query) returns a suggested search URL, research/compare (query, url/urls) fetches sources and returns evidence for short summary + source links + comparison + action suggestion. For unknown portal workflows, research first, save steps, then open in webview/chrome, collect missing user details one at a time, fill fields, and pause for explicit user confirmation before final submit/order/payment.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"urls":{"type":"STRING"},"mode":{"type":"STRING"},"title":{"type":"STRING"},"steps":{"type":"STRING"},"query":{"type":"STRING"},"q":{"type":"STRING"}},"required":["action"]}},
+{"name":"web_assist","description":"Web research and guided web task execution. action: fetch (url) read page; open/task (url, goal/title, mode=internal|chrome) opens Saara Internal Browser web task (default) for portal/research/multi-step forms; task_status/status returns active web task; pause_task pauses automation but keeps checkpoint; resume_task resumes from next step; take_over/cancel_task hands control to user; save_procedure/list_procedures/search_hint/research/compare as before. Internal browser automation is safe DOM only and fail-closed: on CAPTCHA/login/2FA/OTP/password/UPI/PIN/payment/secure field it pauses for manual control. Never capture/autofill secrets.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"urls":{"type":"STRING"},"mode":{"type":"STRING"},"title":{"type":"STRING"},"goal":{"type":"STRING"},"steps":{"type":"STRING"},"query":{"type":"STRING"},"q":{"type":"STRING"},"reason":{"type":"STRING"}},"required":["action"]}},
 {"name":"read_saara_self_state","description":"Read Saara's real app settings/state/capabilities. Use for questions like current settings, status, wake phrases, speaker focus, rules, auto-reply toggles, models, chat/session counts. section optional: all|status|settings|permissions|rules|history|models|capabilities.","parameters":{"type":"OBJECT","properties":{"section":{"type":"STRING"}}}},
 {"name":"saara_app_control","description":"Read or control Saara app settings/rules/models/history via voice. Actions: read_settings, read_clipboard, daily_briefing, export_action_audit, save_call_note, skill_store_list, skill_store_add, skill_store_get, skill_store_delete, guidance_hint, device_handoff, queue_set, queue_next, queue_status, queue_clear, task_pause, task_resume, task_checkpoint, task_rollback, export_structured, inspect_table, set_session_timeout, toggle_session_timeout, read_language, set_language, get_companion_mode, set_companion_mode, get_voice_settings, set_mode_voice, list_wake_phrases, add_wake_phrase, remove_wake_phrase, toggle_only_my_voice, toggle_verify_every_input, toggle_bypass_manual_tap, toggle_ignore_media_noise, set_voice_strictness, set_voice_match_threshold, enroll_voice, clear_voice_sample, test_voice_match, toggle_bubble_mic_gate, list_automation_rules, add_automation_rule, edit_automation_rule, delete_automation_rule, toggle_auto_reply_master, toggle_ai_auto_reply, list_reply_rules, add_reply_rule, edit_reply_rule, delete_reply_rule, list_pre_action_rules, add_pre_action_rule, edit_pre_action_rule, delete_pre_action_rule, clear_chat_history, clear_recent_session_state, detect_supported_models, set_model_settings, save_model_settings, clean_duplicates, list_behaviors, start_behavior_recording, stop_behavior_recording, replay_behavior, delete_behavior, get_power_mode, set_power_mode, power_status, acquire_power_lease, release_power_lease. Destructive actions require confirmed=true.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"section":{"type":"STRING"},"value":{"type":"STRING"},"enabled":{"type":"BOOLEAN"},"seconds":{"type":"NUMBER"},"percent":{"type":"NUMBER"},"id":{"type":"NUMBER"},"name":{"type":"STRING"},"text":{"type":"STRING"},"trigger":{"type":"STRING"},"condition":{"type":"STRING"},"ruleAction":{"type":"STRING"},"cooldownMs":{"type":"NUMBER"},"apps":{"type":"STRING"},"senders":{"type":"STRING"},"blockedSenders":{"type":"STRING"},"chatType":{"type":"STRING"},"keywords":{"type":"STRING"},"quietStart":{"type":"STRING"},"quietEnd":{"type":"STRING"},"screenOffOnly":{"type":"BOOLEAN"},"mode":{"type":"STRING"},"instruction":{"type":"STRING"},"replyData":{"type":"STRING"},"vipSenders":{"type":"STRING"},"muteSenders":{"type":"STRING"},"primaryModel":{"type":"STRING"},"fallbackModels":{"type":"STRING"},"autoReplyModel":{"type":"STRING"},"visionModel":{"type":"STRING"},"complexModel":{"type":"STRING"},"autoFallback":{"type":"BOOLEAN"},"smartSelection":{"type":"BOOLEAN"},"retryCount":{"type":"NUMBER"},"retryDelayMs":{"type":"NUMBER"},"capability":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}}
 ]}]""")
@@ -781,7 +781,7 @@ object Tools {
     val action = a.optString("action").trim().lowercase(Locale.ROOT)
     return when (action) {
       "fetch", "read" -> fetchUrlText(a.optString("url"))
-      "open", "open_url" -> {
+      "open", "open_url", "task", "start_task", "browser_task" -> {
         val url = a.optString("url").trim()
         if (!url.startsWith("http://") && !url.startsWith("https://")) return "error: provide valid http/https URL"
         val mode = a.optString("mode", "webview").lowercase(Locale.ROOT)
@@ -791,8 +791,10 @@ object Tools {
           return "Opened in Chrome: $url"
         }
         if (!canLaunch(c)) return LAUNCH_HINT
-        launch(c, Intent(c, WebViewActivity::class.java).putExtra("url", url).putExtra("title", a.optString("title")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        "Opened in Saara WebView: $url"
+        val goal = a.optString("goal", a.optString("title", a.optString("query",""))).trim()
+        val i = Intent(c, InternalBrowserActivity::class.java).putExtra("url", url).putExtra("goal", goal).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        launch(c, i)
+        "Opened in Saara Internal Browser: $url" + (if (goal.isNotBlank()) " (task: ${goal.take(80)})" else "")
       }
       "save_procedure", "save_steps" -> {
         val title = a.optString("title").trim().ifBlank { a.optString("url").trim() }
@@ -814,6 +816,28 @@ object Tools {
         if (q.isBlank()) return "error: query required"
         val url = "https://www.google.com/search?q=" + Uri.encode(q)
         "Suggested search URL: $url (use web_assist action=open or fetch after choosing a reliable result)."
+      }
+      "task_status", "status" -> {
+        val s = WebTaskStore.get()
+        if (s.id.isBlank()) return "No active web task."
+        val steps = s.steps.mapIndexed { i, st -> "${i+1}. [${st.status}] ${st.title}" }.joinToString(" | ")
+        return "WebTask state=${s.state} goal=${s.goal.take(120)} url=${s.url} step=${s.stepIndex+1}/${s.steps.size} blocker=${s.blocker} steps=$steps"
+      }
+      "pause_task", "pause" -> {
+        val s = WebTaskStore.pause(a.optString("reason", "Paused by user"))
+        "Web task paused: ${s.blocker}"
+      }
+      "resume_task", "resume" -> {
+        val s = WebTaskStore.get()
+        if (s.id.isBlank()) return "No web task to resume."
+        WebTaskStore.resume()
+        val i = Intent(c, InternalBrowserActivity::class.java).putExtra("webTaskId", s.id).putExtra("url", s.url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { launch(c, i) } catch (_: Exception) {}
+        "Web task resumed from step ${s.stepIndex + 1}. Internal browser opening/attached."
+      }
+      "take_over", "cancel_task" -> {
+        val s = WebTaskStore.handoff(a.optString("reason", "Manual control taken by user"))
+        "Web task handed to manual control: ${s.blocker}"
       }
       "research", "compare" -> {
         val q = a.optString("query", a.optString("q", "")).trim()
