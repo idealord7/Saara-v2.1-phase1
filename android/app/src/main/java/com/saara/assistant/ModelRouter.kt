@@ -109,13 +109,20 @@ object ModelRouter {
     Prefs.plain(c).edit().putString("model_fallbacks", clean.joinToString("\n")).apply()
   }
 
-  fun supportedCache(c: Context): List<String> {
-    val raw = Prefs.plain(c).getString("model_supported_cache", "") ?: ""
+  fun supportedCache(c: Context): List<String> = supportedCacheForBrain(c, "A")
+
+  fun supportedCacheForBrain(c: Context, brain: String): List<String> {
+    val key = if (brain.equals("B", true)) "model_supported_cache_B" else "model_supported_cache_A"
+    val raw = Prefs.plain(c).getString(key, null) ?: Prefs.plain(c).getString("model_supported_cache", "") ?: ""
     return raw.split('\n').map { it.trim() }.filter { it.isNotBlank() }
   }
 
-  fun saveSupportedCache(c: Context, models: List<String>) {
-    Prefs.plain(c).edit().putString("model_supported_cache", models.distinct().joinToString("\n")).apply()
+  fun saveSupportedCache(c: Context, models: List<String>) { saveSupportedCacheForBrain(c, "A", models) }
+
+  fun saveSupportedCacheForBrain(c: Context, brain: String, models: List<String>) {
+    val key = if (brain.equals("B", true)) "model_supported_cache_B" else "model_supported_cache_A"
+    val clean = models.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    Prefs.plain(c).edit().putString(key, clean.joinToString("\n")).putString("model_supported_cache", clean.joinToString("\n")).apply()
   }
 
   fun lastStatus(c: Context): String = Prefs.plain(c).getString("model_last_status", "") ?: ""
@@ -124,11 +131,13 @@ object ModelRouter {
     Bus.diag("model", status)
   }
 
-  fun candidatesFor(c: Context, task: ModelTask, preferred: String? = null): List<String> {
+  fun candidatesFor(c: Context, task: ModelTask, preferred: String? = null): List<String> = candidatesForBrain(c, "A", task, preferred)
+
+  fun candidatesForBrain(c: Context, brain: String, task: ModelTask, preferred: String? = null): List<String> {
     val p = Prefs.plain(c)
     val configuredPrimary = primaryModel(c)
     val userFallbacks = fallbackModels(c)
-    val supported = supportedCache(c)
+    val supported = supportedCacheForBrain(c, brain)
     val smart = smartSelectionEnabled(c)
     val base = LinkedHashSet<String>()
     val pref = preferred?.trim()?.takeIf { it.isNotBlank() }
@@ -169,7 +178,18 @@ object ModelRouter {
     } else {
       ordered.addAll(base)
     }
-    return ordered.filter { it.isNotBlank() && !isTextIncompatibleForTask(task, it) }.distinct().take(8)
+
+    val filtered = ordered.filter { it.isNotBlank() && !isTextIncompatibleForTask(task, it) }.distinct()
+    val verified = ModelHealthRegistry.verifiedCandidates(c, brain, task, filtered)
+    // If registry has no data yet, keep filtered list (bootstrap); otherwise prefer verified.
+    val chosen = if (verified.isNotEmpty()) verified else filtered.filter {
+      val cap = ModelHealthRegistry.capabilityFor(it, emptyList())
+      when (task) {
+        ModelTask.LIVE_VOICE -> cap.supportsLiveAudio
+        else -> !cap.isTtsPreview && !ModelHealthRegistry.isLiveAudio(it)
+      }
+    }
+    return (if (chosen.isNotEmpty()) chosen else filtered).distinct().take(8)
   }
 
   fun isTransientError(msg: String?, code: Int = 0): Boolean {
@@ -207,7 +227,6 @@ object ModelRouter {
     val firstKey = brainKey(c, primaryBrain)
     if (firstKey.isBlank() && brainKey(c, secondaryBrain).isBlank()) throw RuntimeException("Gemini API key missing")
     val auto = autoFallbackEnabled(c)
-    val baseCandidates = if (auto) candidatesFor(c, task, preferredModel) else listOf(preferredModel ?: candidatesFor(c, task).firstOrNull() ?: DEFAULT_TEXT_FAST.first())
     val retries = retryCount(c)
     val delay = retryDelayMs(c)
     val attempts = ArrayList<ModelAttempt>()
@@ -222,8 +241,16 @@ object ModelRouter {
         lastErr = RuntimeException("quota_circuit_open:${task.name.lowercase()}:wait ${circuitRemainingSec(cKey)}s")
         continue
       }
+      val baseCandidates = if (auto) candidatesForBrain(c, brain, task, preferredModel) else listOf(preferredModel ?: candidatesForBrain(c, brain, task).firstOrNull() ?: DEFAULT_TEXT_FAST.first())
       var candidates = ArrayList(baseCandidates.filter { !isTextIncompatibleForTask(task, it) })
       if (candidates.isEmpty()) candidates = ArrayList(baseCandidates)
+      // If this brain has no verified working models, refresh its catalog once before crossing to other brain.
+      if (auto && candidates.isEmpty()) {
+        val fresh = fetchSupportedModelsForBrain(c, brain)
+        if (fresh.isNotEmpty()) {
+          candidates = ArrayList(candidatesForBrain(c, brain, task, preferredModel))
+        }
+      }
       var refreshed = false
       var idx = 0
       while (idx < candidates.size) {
@@ -238,6 +265,8 @@ object ModelRouter {
             val ms = System.currentTimeMillis() - t0
             attempts.add(ModelAttempt(model, task, true, ms = ms))
             recordBrainStatus(c, brain, "OK: $model (${task.name.lowercase()})")
+            try { ModelHealthRegistry.markSuccess(c, brain, model, task) } catch (_: Exception) {}
+            Bus.diag("model", "Brain $brain selected model=$model task=${task.name.lowercase()} ok=true ms=$ms")
             noteSuccess(cKey)
             val switchedBrain = brainIndex > 0
             val status = when {
@@ -245,7 +274,7 @@ object ModelRouter {
               idx > 0 || attempt > 1 -> "Model fallback used: $model for ${task.name.lowercase()} after ${attempts.size - 1} failed attempt(s)."
               else -> "Model used: $model (${task.name.lowercase()})."
             }
-            Prefs.plain(c).edit().putString("model_last_used", model).putString("model_last_status", status).putLong("model_last_status_ts", System.currentTimeMillis()).apply()
+            Prefs.plain(c).edit().putString("model_last_used", model).putString("model_last_used_brain", brain).putString("model_last_status", status).putLong("model_last_status_ts", System.currentTimeMillis()).apply()
             if (switchedBrain || idx > 0 || attempt > 1) Bus.diag("model", status)
             return ModelResult(text, model, attempts)
           } catch (e: Exception) {
@@ -259,6 +288,9 @@ object ModelRouter {
             val authOrQuota = msg.contains("401", true) || msg.contains("403", true) || quota || msg.contains("API key", true) || msg.contains("PERMISSION_DENIED", true)
             recordBrainStatus(c, brain, "Failed: ${msg.take(180)}")
             Prefs.plain(c).edit().putString("model_last_status", "Brain $brain / $model failed (${task.name.lowercase()}): ${msg.take(180)}").putLong("model_last_status_ts", System.currentTimeMillis()).apply()
+            val httpCode = Regex("""HTTP (\d{3})""").find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            try { ModelHealthRegistry.markFailure(c, brain, model, httpCode, msg) } catch (_: Exception) {}
+            Bus.diag("model", "Brain $brain model=$model task=${task.name.lowercase()} failed code=$httpCode msg=${msg.take(140)}")
             if (!auto && !hasDualBrain(c)) throw e
             if (quota) {
               noteQuotaFailure(cKey, 429, msg)
@@ -347,11 +379,29 @@ object ModelRouter {
     }
   }
 
-  fun fetchSupportedModels(c: Context): List<String> = fetchSupportedModelsForKey(brainAKey(c)).also { if (it.isNotEmpty()) saveSupportedCache(c, it) }
+  fun fetchSupportedModels(c: Context): List<String> {
+    val a = fetchSupportedModelsForBrain(c, "A")
+    val b = if (hasDualBrain(c)) fetchSupportedModelsForBrain(c, "B") else emptyList()
+    return (a + b).distinct()
+  }
 
-  fun fetchSupportedModelsForKey(key: String): List<String> {
+  fun fetchSupportedModelsForBrain(c: Context, brain: String): List<String> {
+    val key = brainKey(c, brain)
+    val pairs = fetchSupportedModelsForKeyDetailed(key)
+    val names = pairs.map { it.first }.filter { it.isNotBlank() }
+    if (names.isNotEmpty()) {
+      saveSupportedCacheForBrain(c, brain, names)
+      try { ModelHealthRegistry.updateFromCatalog(c, brain, pairs) } catch (_: Exception) {}
+      Bus.diag("model", "Brain $brain catalog refreshed: ${names.size} models (key-scoped).")
+    }
+    return names
+  }
+
+  fun fetchSupportedModelsForKey(key: String): List<String> = fetchSupportedModelsForKeyDetailed(key).map { it.first }
+
+  fun fetchSupportedModelsForKeyDetailed(key: String): List<Pair<String, List<String>>> {
     if (key.isBlank()) return emptyList()
-    val out = LinkedHashSet<String>()
+    val out = LinkedHashSet<Pair<String, List<String>>>()
     try {
       val req = Request.Builder().url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=$key").build()
       http.newCall(req).execute().use { resp ->
@@ -362,17 +412,20 @@ object ModelRouter {
           val m = arr.optJSONObject(i) ?: continue
           val name = m.optString("name").removePrefix("models/").trim()
           if (name.isBlank()) continue
-          val methods = m.optJSONArray("supportedGenerationMethods")
+          val methodsArr = m.optJSONArray("supportedGenerationMethods")
+          val methods = ArrayList<String>()
           var gen = false; var live = false
-          if (methods != null) for (k in 0 until methods.length()) {
-            val me = methods.optString(k)
+          if (methodsArr != null) for (k in 0 until methodsArr.length()) {
+            val me = methodsArr.optString(k)
+            methods.add(me)
             if (me == "generateContent") gen = true
             if (me == "bidiGenerateContent") live = true
           }
-          if (gen || live) out.add(name)
+          if (gen || live) out.add(name to methods)
         }
       }
     } catch (_: Exception) {}
+    // stable order by name; caller filters by capability
     return out.toList()
   }
 }

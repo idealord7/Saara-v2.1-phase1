@@ -78,6 +78,8 @@ object DualBrainCoordinator {
     put("lastBrainUsed", ModelRouter.lastBrainUsed(c))
     put("brainAStatus", ModelRouter.brainStatus(c, "A"))
     put("brainBStatus", ModelRouter.brainStatus(c, "B"))
+    put("lastModelUsed", Prefs.plain(c).getString("model_last_used", ""))
+    put("lastModelBrain", Prefs.plain(c).getString("model_last_used_brain", ""))
     put("lastReviewVerdict", lastReviewVerdict)
     put("lastVerifyVerdict", lastVerifyVerdict)
     put("fallbackCount", fallbackCount)
@@ -141,6 +143,12 @@ object DualBrainCoordinator {
     if (n == "web_assist") {
       val action = a.optString("action").lowercase()
       if (action in setOf("submit", "checkout", "pay")) return true
+    }
+    if (n == "connector") {
+      val action = a.optString("action").lowercase()
+      val connAction = a.optString("connector_action").lowercase().ifBlank { a.optString("op").lowercase() }
+      if (action in setOf("execute","run") && connAction in setOf("append","update","delete","write","patch","post","put")) return true
+      if (action in setOf("config_set","set_config")) return true
     }
     if (n == "device_control") {
       val action = a.optString("action").lowercase()

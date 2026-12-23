@@ -63,6 +63,7 @@ object Tools {
 {"name":"fetch_url","description":"Fetch a public webpage or Google Sheet shared as 'Anyone with the link' and return its readable text.","parameters":{"type":"OBJECT","properties":{"url":{"type":"STRING"}},"required":["url"]}},
 {"name":"web_assist","description":"Web research and guided web task execution. action: fetch (url) read page; open/task (url, goal/title, mode=internal|chrome) opens Saara Internal Browser web task (default) for portal/research/multi-step forms; task_status/status returns active web task; pause_task pauses automation but keeps checkpoint; resume_task resumes from next step; take_over/cancel_task hands control to user; save_procedure/list_procedures/search_hint/research/compare as before. Internal browser automation is safe DOM only and fail-closed: on CAPTCHA/login/2FA/OTP/password/UPI/PIN/payment/secure field it pauses for manual control. Never capture/autofill secrets.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"urls":{"type":"STRING"},"mode":{"type":"STRING"},"title":{"type":"STRING"},"goal":{"type":"STRING"},"steps":{"type":"STRING"},"query":{"type":"STRING"},"q":{"type":"STRING"},"reason":{"type":"STRING"}},"required":["action"]}},
 {"name":"browser_control","description":"Control Saara Internal Browser (default browser). Use for web search/research/forms/data entry/navigation. Actions: open/navigate (url or query), back, forward, reload, scroll (direction=up/down, amount), click_text (text), click_selector (selector), type/fill (selector/label,text) NON-SENSITIVE fields only, press_key (key=Enter/Tab/Backspace/Escape), zoom (in/out/reset), tap_xy (x,y), double_tap (x,y or text), swipe (direction), extract (mode=text/links/forms), get_state/get_result. Never type/capture password/OTP/PIN/UPI/card/CVV; fail closed on sensitive fields.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"query":{"type":"STRING"},"goal":{"type":"STRING"},"text":{"type":"STRING"},"selector":{"type":"STRING"},"label":{"type":"STRING"},"direction":{"type":"STRING"},"amount":{"type":"NUMBER"},"x":{"type":"NUMBER"},"y":{"type":"NUMBER"},"key":{"type":"STRING"},"mode":{"type":"STRING"}},"required":["action"]}},
+{"name":"connector","description":"Universal background connector (no foreground UI). Actions: list, health, execute, config_set, config_get. connector_id: google_sheets (extensible). For execute provide connector_action (read/append/update/health) and params JSON object (spreadsheet_id, range, values/row/csv, confirmed). Writes require confirmed=true for updates/bulk append. Config stored securely; secrets redacted in logs.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"connector_id":{"type":"STRING"},"connector_action":{"type":"STRING"},"params":{"type":"OBJECT"},"config":{"type":"OBJECT"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}},
 {"name":"read_saara_self_state","description":"Read Saara's real app settings/state/capabilities. Use for questions like current settings, status, wake phrases, speaker focus, rules, auto-reply toggles, models, chat/session counts. section optional: all|status|settings|permissions|rules|history|models|capabilities.","parameters":{"type":"OBJECT","properties":{"section":{"type":"STRING"}}}},
 {"name":"saara_app_control","description":"Read or control Saara app settings/rules/models/history via voice. Actions: read_settings, read_clipboard, daily_briefing, export_action_audit, save_call_note, skill_store_list, skill_store_add, skill_store_get, skill_store_delete, guidance_hint, device_handoff, queue_set, queue_next, queue_status, queue_clear, task_pause, task_resume, task_checkpoint, task_rollback, export_structured, inspect_table, set_session_timeout, toggle_session_timeout, read_language, set_language, get_companion_mode, set_companion_mode, get_voice_settings, set_mode_voice, list_wake_phrases, add_wake_phrase, remove_wake_phrase, toggle_only_my_voice, toggle_verify_every_input, toggle_bypass_manual_tap, toggle_ignore_media_noise, set_voice_strictness, set_voice_match_threshold, enroll_voice, clear_voice_sample, test_voice_match, toggle_bubble_mic_gate, list_automation_rules, add_automation_rule, edit_automation_rule, delete_automation_rule, toggle_auto_reply_master, toggle_ai_auto_reply, list_reply_rules, add_reply_rule, edit_reply_rule, delete_reply_rule, list_pre_action_rules, add_pre_action_rule, edit_pre_action_rule, delete_pre_action_rule, clear_chat_history, clear_recent_session_state, detect_supported_models, set_model_settings, save_model_settings, clean_duplicates, list_behaviors, start_behavior_recording, stop_behavior_recording, replay_behavior, delete_behavior, get_power_mode, set_power_mode, power_status, acquire_power_lease, release_power_lease. Destructive actions require confirmed=true.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"section":{"type":"STRING"},"value":{"type":"STRING"},"enabled":{"type":"BOOLEAN"},"seconds":{"type":"NUMBER"},"percent":{"type":"NUMBER"},"id":{"type":"NUMBER"},"name":{"type":"STRING"},"text":{"type":"STRING"},"trigger":{"type":"STRING"},"condition":{"type":"STRING"},"ruleAction":{"type":"STRING"},"cooldownMs":{"type":"NUMBER"},"apps":{"type":"STRING"},"senders":{"type":"STRING"},"blockedSenders":{"type":"STRING"},"chatType":{"type":"STRING"},"keywords":{"type":"STRING"},"quietStart":{"type":"STRING"},"quietEnd":{"type":"STRING"},"screenOffOnly":{"type":"BOOLEAN"},"mode":{"type":"STRING"},"instruction":{"type":"STRING"},"replyData":{"type":"STRING"},"vipSenders":{"type":"STRING"},"muteSenders":{"type":"STRING"},"primaryModel":{"type":"STRING"},"fallbackModels":{"type":"STRING"},"autoReplyModel":{"type":"STRING"},"visionModel":{"type":"STRING"},"complexModel":{"type":"STRING"},"autoFallback":{"type":"BOOLEAN"},"smartSelection":{"type":"BOOLEAN"},"retryCount":{"type":"NUMBER"},"retryDelayMs":{"type":"NUMBER"},"capability":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}}
 ]}]""")
@@ -421,6 +422,7 @@ object Tools {
         }
         "web_assist" -> webAssist(c, a)
         "browser_control" -> browserControl(c, a)
+        "connector" -> connectorTool(c, a)
         "open_url" -> webAssist(c, JSONObject().put("action","open").put("url", a.optString("url").ifBlank { a.optString("text") }).put("goal", a.optString("goal", a.optString("title",""))).put("mode", a.optString("mode","webview")))
         "web_search" -> webAssist(c, JSONObject().put("action","open").put("url", "https://www.google.com/search?q=${Uri.encode(a.optString("query").ifBlank { a.optString("q").ifBlank { a.optString("text") } })}").put("goal", "Search web: ${a.optString("query").ifBlank { a.optString("q").ifBlank { a.optString("text") } }}"))
         "read_saara_self_state" -> SaaraSelfState.snapshot(c, a.optString("section", "all"))
@@ -779,6 +781,62 @@ object Tools {
     if (sb.lines().size <= 2) sb.append("- No pending items found. Ask me to check messages/calls/calendar with permissions enabled.\n")
     sb.append("Action suggestions: resume pending task, reply to important messages, or set a reminder.")
     return sb.toString().take(3500)
+  }
+
+  private fun connectorTool(c: Context, a: JSONObject): String {
+    val action = a.optString("action").trim().lowercase(Locale.ROOT)
+    return when (action) {
+      "list" -> ConnectorRegistry.listStatus(c).toString()
+      "health", "status" -> {
+        val id = a.optString("connector_id").ifBlank { a.optString("id") }
+        val conn = ConnectorRegistry.get(id) ?: return "error: connector_id required"
+        val r = conn.healthCheck(c)
+        (if (r.ok) "ok: " else "error: ") + r.message
+      }
+      "config_get", "get_config" -> {
+        val id = a.optString("connector_id").ifBlank { a.optString("id") }
+        if (id.equals("google_sheets", true) || id == "gsheets") {
+          val p = Prefs.plain(c); val s = Prefs.secure(c)
+          val hasBearer = !s.getString("connector_gsheets_bearer_token", "") .isNullOrBlank()
+          val hasApiKey = !s.getString("connector_gsheets_api_key", "").isNullOrBlank()
+          return JSONObject()
+            .put("connector_id", "google_sheets")
+            .put("spreadsheet_id", p.getString("connector_gsheets_spreadsheet_id", ""))
+            .put("default_range", p.getString("connector_gsheets_default_range", "Sheet1!A1:Z100"))
+            .put("has_bearer_token", hasBearer)
+            .put("has_api_key", hasApiKey)
+            .toString()
+        }
+        "error: unknown connector_id"
+      }
+      "config_set", "set_config" -> {
+        val id = a.optString("connector_id").ifBlank { a.optString("id") }
+        val cfg = a.optJSONObject("config") ?: a.optJSONObject("params") ?: JSONObject()
+        if (id.equals("google_sheets", true) || id == "gsheets") {
+          val p = Prefs.plain(c).edit(); val s = Prefs.secure(c).edit()
+          if (cfg.has("spreadsheet_id")) p.putString("connector_gsheets_spreadsheet_id", cfg.optString("spreadsheet_id").trim())
+          if (cfg.has("default_range")) p.putString("connector_gsheets_default_range", cfg.optString("default_range").trim())
+          if (cfg.has("bearer_token")) s.putString("connector_gsheets_bearer_token", cfg.optString("bearer_token").trim())
+          if (cfg.has("api_key")) s.putString("connector_gsheets_api_key", cfg.optString("api_key").trim())
+          p.apply(); s.apply()
+          return "google_sheets config saved (secrets stored securely, redacted from logs)."
+        }
+        "error: unknown connector_id"
+      }
+      "execute", "run" -> {
+        val id = a.optString("connector_id").ifBlank { a.optString("id") }
+        val connAction = a.optString("connector_action").ifBlank { a.optString("op") }
+        val params = a.optJSONObject("params") ?: JSONObject().also { p ->
+          // allow flat params for convenience
+          listOf("spreadsheet_id","range","values","row","rows","csv","confirmed").forEach { k -> if (a.has(k)) p.put(k, a.opt(k)) }
+        }
+        if (a.has("confirmed")) params.put("confirmed", a.optBoolean("confirmed", false))
+        val r = ConnectorRegistry.execute(c, id, connAction, params)
+        val body = if (r.data.length() > 0) "\n" + r.data.toString().take(3000) else ""
+        return (if (r.ok) "ok: " else "error: ") + r.message + body
+      }
+      else -> "error: unknown connector action '$action' (use list/health/config_set/config_get/execute)"
+    }
   }
 
   private fun browserControl(c: Context, a: JSONObject): String {
