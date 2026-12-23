@@ -62,6 +62,8 @@ object Tools {
 {"name":"send_direct_message","description":"Send a message directly without opening apps when possible. channel: sms | whatsapp | whatsapp_business | telegram. target=contact name or number. For sms sends via SMS manager. For WhatsApp/Telegram uses latest notification reply action for that sender/chat (no app open) and reports if no replyable notification exists.","parameters":{"type":"OBJECT","properties":{"channel":{"type":"STRING"},"target":{"type":"STRING"},"text":{"type":"STRING"},"confirmed":{"type":"BOOLEAN"}},"required":["channel","target","text"]}},
 {"name":"fetch_url","description":"Fetch a public webpage or Google Sheet shared as 'Anyone with the link' and return its readable text.","parameters":{"type":"OBJECT","properties":{"url":{"type":"STRING"}},"required":["url"]}},
 {"name":"web_assist","description":"Web research and guided web task execution. action: fetch (url) read page; open/task (url, goal/title, mode=internal|chrome) opens Saara Internal Browser web task (default) for portal/research/multi-step forms; task_status/status returns active web task; pause_task pauses automation but keeps checkpoint; resume_task resumes from next step; take_over/cancel_task hands control to user; save_procedure/list_procedures/search_hint/research/compare as before. Internal browser automation is safe DOM only and fail-closed: on CAPTCHA/login/2FA/OTP/password/UPI/PIN/payment/secure field it pauses for manual control. Never capture/autofill secrets.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"urls":{"type":"STRING"},"mode":{"type":"STRING"},"title":{"type":"STRING"},"goal":{"type":"STRING"},"steps":{"type":"STRING"},"query":{"type":"STRING"},"q":{"type":"STRING"},"reason":{"type":"STRING"}},"required":["action"]}},
+{"name":"web_research","description":"Headless background web research (no foreground browser). Searches web, fetches top sources, extracts clean content, and returns cited summary with title+URL. Read-only. Never fabricates blocked/login/CAPTCHA pages.","parameters":{"type":"OBJECT","properties":{"query":{"type":"STRING"},"maxSources":{"type":"NUMBER"}},"required":["query"]}},
+{"name":"fetch_url_content","description":"Headless background URL fetch/extract (no foreground browser). Returns structured title/headings/text/tables/blockedReason. Uses static fetch first; offscreen DOM fallback only for JS-shell pages. Read-only. Never fabricates blocked/login/CAPTCHA pages.","parameters":{"type":"OBJECT","properties":{"url":{"type":"STRING"}},"required":["url"]}},
 {"name":"browser_control","description":"Control Saara Internal Browser (default browser). Use for web search/research/forms/data entry/navigation. Actions: open/navigate (url or query), back, forward, reload, scroll (direction=up/down, amount), click_text (text), click_selector (selector), type/fill (selector/label,text) NON-SENSITIVE fields only, press_key (key=Enter/Tab/Backspace/Escape), zoom (in/out/reset), tap_xy (x,y), double_tap (x,y or text), swipe (direction), extract (mode=text/links/forms), get_state/get_result. Never type/capture password/OTP/PIN/UPI/card/CVV; fail closed on sensitive fields.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"url":{"type":"STRING"},"query":{"type":"STRING"},"goal":{"type":"STRING"},"text":{"type":"STRING"},"selector":{"type":"STRING"},"label":{"type":"STRING"},"direction":{"type":"STRING"},"amount":{"type":"NUMBER"},"x":{"type":"NUMBER"},"y":{"type":"NUMBER"},"key":{"type":"STRING"},"mode":{"type":"STRING"}},"required":["action"]}},
 {"name":"connector","description":"Universal background connector (no foreground UI). Actions: list, health, execute, config_set, config_get. connector_id: google_sheets (extensible). For execute provide connector_action (read/append/update/health) and params JSON object (spreadsheet_id, range, values/row/csv, confirmed). Writes require confirmed=true for updates/bulk append. Config stored securely; secrets redacted in logs.","parameters":{"type":"OBJECT","properties":{"action":{"type":"STRING"},"connector_id":{"type":"STRING"},"connector_action":{"type":"STRING"},"params":{"type":"OBJECT"},"config":{"type":"OBJECT"},"confirmed":{"type":"BOOLEAN"}},"required":["action"]}},
 {"name":"read_saara_self_state","description":"Read Saara's real app settings/state/capabilities. Use for questions like current settings, status, wake phrases, speaker focus, rules, auto-reply toggles, models, chat/session counts. section optional: all|status|settings|permissions|rules|history|models|capabilities.","parameters":{"type":"OBJECT","properties":{"section":{"type":"STRING"}}}},
@@ -147,7 +149,7 @@ object Tools {
   private fun has(c: Context, p: String) = ContextCompat.checkSelfPermission(c, p) == PackageManager.PERMISSION_GRANTED
 
   fun run(c: Context, name: String, a: JSONObject): String {
-    val readOnly = setOf("remember", "recall", "remember_task", "recall_task", "shop_report", "list_tasks", "list_learned_guides", "get_learned_guide", "guide_plan_next")
+    val readOnly = setOf("remember", "recall", "remember_task", "recall_task", "shop_report", "list_tasks", "list_learned_guides", "get_learned_guide", "guide_plan_next", "web_research", "fetch_url_content")
     if (TaskControl.isStop(Bus.lastUser) && name !in readOnly && name != "stop_screen_share") {
       TaskControl.clear()
       return "STOPPED: the user interrupted the task. Do not continue. Acknowledge briefly and wait for a new instruction."
@@ -421,6 +423,21 @@ object Tools {
           }
         }
         "web_assist" -> webAssist(c, a)
+        "web_research" -> {
+          val q = a.optString("query").ifBlank { a.optString("q").ifBlank { a.optString("text") } }
+          if (q.isBlank()) "error: query required"
+          else HeadlessResearcher.webResearch(c, q, a.optInt("maxSources", a.optInt("max_sources", 5))).toString()
+        }
+        "fetch_url_content" -> {
+          val url = a.optString("url").ifBlank { a.optString("text") }
+          if (url.isBlank()) "error: url required"
+          else {
+            val r = HeadlessResearcher.fetchUrlContent(url, c, allowDomFallback = true)
+            val o = r.toJson()
+            if (r.blockedReason.isNotBlank()) o.put("ok", false).put("error", r.blockedReason).put("message", "Blocked/unreadable page. Do not fabricate. You may offer to open in Internal Browser.") else o.put("ok", true)
+            o.toString()
+          }
+        }
         "browser_control" -> browserControl(c, a)
         "connector" -> connectorTool(c, a)
         "open_url" -> webAssist(c, JSONObject().put("action","open").put("url", a.optString("url").ifBlank { a.optString("text") }).put("goal", a.optString("goal", a.optString("title",""))).put("mode", a.optString("mode","webview")))
@@ -896,7 +913,12 @@ object Tools {
   private fun webAssist(c: Context, a: JSONObject): String {
     val action = a.optString("action").trim().lowercase(Locale.ROOT)
     return when (action) {
-      "fetch", "read" -> fetchUrlText(a.optString("url"))
+      "fetch", "read" -> {
+        val url = a.optString("url").trim()
+        val r = HeadlessResearcher.fetchUrlContent(url, c, allowDomFallback = true)
+        if (r.blockedReason.isNotBlank()) "error: ${r.blockedReason} (url=$url). Do not fabricate. You may offer to open in Internal Browser."
+        else "Fetched (headless): ${r.finalUrl}\nTitle: ${r.title}\n\n${r.text.take(12000)}"
+      }
       "open", "open_url", "task", "start_task", "browser_task" -> {
         val url = a.optString("url").trim()
         if (!url.startsWith("http://") && !url.startsWith("https://")) return "error: provide valid http/https URL"
@@ -961,23 +983,25 @@ object Tools {
         val url = a.optString("url").trim()
         val urls = (if (urlsRaw.isNotBlank()) urlsRaw.split('\n', ',', ' ') else emptyList()).map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }.toMutableList()
         if (url.startsWith("http://") || url.startsWith("https://")) urls.add(0, url)
+        if (urls.isEmpty() && q.isNotBlank()) {
+          return HeadlessResearcher.webResearch(c, q, a.optInt("maxSources", 5)).toString()
+        }
         val sb = StringBuilder()
         if (q.isNotBlank()) {
-          val search = "https://www.google.com/search?q=" + Uri.encode(q)
           sb.append("Research query: ").append(q).append('\n')
-          sb.append("Search URL: ").append(search).append('\n')
         }
         if (urls.isEmpty()) {
-          sb.append("No source URLs provided. Open/search reliable sources, then call web_assist action=research with urls to compare.\n")
-          sb.append("Return format: short summary, source links, key differences, recommended action.")
+          sb.append("No source URLs provided. Use web_research for headless search, or pass URLs to compare.")
           return sb.toString()
         }
         val picked = urls.distinct().take(3)
         picked.forEachIndexed { i, u ->
           sb.append("\nSource ").append(i + 1).append(": ").append(u).append('\n')
-          sb.append(fetchUrlText(u).take(1800)).append('\n')
+          val r = HeadlessResearcher.fetchUrlContent(u, c, allowDomFallback = true)
+          if (r.blockedReason.isNotBlank()) sb.append("BLOCKED: ").append(r.blockedReason).append(" (do not fabricate; may open in Internal Browser)").append('\n')
+          else sb.append("Title: ").append(r.title).append("\n").append(r.text.take(1800)).append('\n')
         }
-        sb.append("\nInstruction: give short summary, compare key points, list source links, then suggest best action.")
+        sb.append("\nInstruction: summarize in 3-6 bullets, list source links, compare key differences, and suggest next action. If blocked/missing, say what to verify.")
         return sb.toString().take(7000)
       }
       else -> "error: unknown web_assist action '$action'"
