@@ -4,7 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-data class Msg(var id: Long, val role: String, var text: String, val ts: Long)
+data class Msg(var id: Long, val role: String, var text: String, val ts: Long, var replyToId: Long = 0L, var replyPreview: String = "")
 data class Fact(val id: Long, val cat: String, val text: String, val ts: Long, val lastUsed: Long = 0L, val pinned: Boolean = false, val source: String = "")
 data class ShopRow(val id: Long, val item: String, val kind: String, val price: Double, val qty: Double, val party: String, val note: String, val ts: Long)
 data class TaskRow(val id: Long, val whenMs: Long, val text: String, val repeatMs: Long)
@@ -20,14 +20,14 @@ data class FaceRow(val id: Long, val label: String, val imagePath: String, val t
 data class GuideRow(val id: Long, val title: String, val sourceType: String, val sourceUri: String, val summary: String, val stepsJson: String, val extractedText: String, val ts: Long, val updatedTs: Long)
 
 /** Local SQLite store: chat history, learned facts, shop ledger, usage stats, scheduled tasks, task steps. */
-class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext, "saara.db", null, 16) {
+class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext, "saara.db", null, 17) {
   private val appCtx = c.applicationContext
   companion object {
     @Volatile private var inst: Db? = null
     fun get(c: Context): Db = inst ?: synchronized(this) { inst ?: Db(c).also { inst = it } }
   }
   override fun onCreate(d: SQLiteDatabase) {
-    d.execSQL("CREATE TABLE chat(id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT, text TEXT, ts INTEGER)")
+    d.execSQL("CREATE TABLE chat(id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT, text TEXT, ts INTEGER, reply_to_id INTEGER DEFAULT 0, reply_preview TEXT DEFAULT '')")
     d.execSQL("CREATE TABLE learned(id INTEGER PRIMARY KEY AUTOINCREMENT, cat TEXT, text TEXT, ts INTEGER, last_used INTEGER, pinned INTEGER DEFAULT 0, source TEXT DEFAULT '')")
     d.execSQL("CREATE TABLE categories(name TEXT PRIMARY KEY)")
     d.execSQL("INSERT OR IGNORE INTO categories(name) VALUES ('general'), ('personal'), ('preferences'), ('work'), ('shop'), ('mistakes_and_lessons'), ('learned_guides')")
@@ -86,6 +86,12 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
     if (o < 14) createVisionTables(d)
     if (o < 15) createGuideTables(d)
     if (o < 16) createUiPerfTables(d)
+    if (o < 17) createChatReplyColumns(d)
+  }
+
+  private fun createChatReplyColumns(d: SQLiteDatabase) {
+    try { d.execSQL("ALTER TABLE chat ADD COLUMN reply_to_id INTEGER DEFAULT 0") } catch (_: Exception) {}
+    try { d.execSQL("ALTER TABLE chat ADD COLUMN reply_preview TEXT DEFAULT ''") } catch (_: Exception) {}
   }
 
   private fun createBehaviorTables(d: SQLiteDatabase) {
@@ -120,16 +126,20 @@ class Db private constructor(c: Context) : SQLiteOpenHelper(c.applicationContext
   }
 
   // ---------- chat ----------
-  fun chatInsert(role: String, text: String, ts: Long): Long = writableDatabase.insert("chat", null,
-    ContentValues().apply { put("role", role); put("text", text); put("ts", ts) })
+  fun chatInsert(role: String, text: String, ts: Long, replyToId: Long = 0L, replyPreview: String = ""): Long = writableDatabase.insert("chat", null,
+    ContentValues().apply { put("role", role); put("text", text); put("ts", ts); put("reply_to_id", replyToId); put("reply_preview", replyPreview.take(280)) })
   fun chatUpdate(id: Long, text: String) { writableDatabase.update("chat", ContentValues().apply { put("text", text) }, "id=?", arrayOf(id.toString())) }
   /** Newest [n] messages older than [beforeId] (0 = from the very end), returned oldest-first. */
   fun chatBefore(beforeId: Long, n: Int): List<Msg> {
     val out = ArrayList<Msg>()
     val where = if (beforeId > 0) "id<?" else null
     val args = if (beforeId > 0) arrayOf(beforeId.toString()) else null
-    readableDatabase.query("chat", arrayOf("id", "role", "text", "ts"), where, args, null, null, "id DESC", n.toString()).use {
-      while (it.moveToNext()) out.add(Msg(it.getLong(0), it.getString(1) ?: "", it.getString(2) ?: "", it.getLong(3)))
+    readableDatabase.query("chat", arrayOf("id", "role", "text", "ts", "reply_to_id", "reply_preview"), where, args, null, null, "id DESC", n.toString()).use {
+      while (it.moveToNext()) {
+        val replyId = try { it.getLong(4) } catch (_: Exception) { 0L }
+        val replyPrev = try { it.getString(5) ?: "" } catch (_: Exception) { "" }
+        out.add(Msg(it.getLong(0), it.getString(1) ?: "", it.getString(2) ?: "", it.getLong(3), replyId, replyPrev))
+      }
     }
     out.reverse(); return out
   }

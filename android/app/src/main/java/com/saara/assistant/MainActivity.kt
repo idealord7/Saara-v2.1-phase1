@@ -118,6 +118,8 @@ class MainActivity : AppCompatActivity() {
   private val pendingAttachments = ArrayList<PendingAttachment>()
   private var attachmentsRow: LinearLayout? = null
   private var composerInput: EditText? = null
+  private var replyBanner: LinearLayout? = null
+  private var replyBannerText: TextView? = null
   private var composerSendBtn: TextView? = null
   private var composerDictateBtn: TextView? = null
   @Volatile private var activeChatReference: String = ""
@@ -492,6 +494,17 @@ class MainActivity : AppCompatActivity() {
     val attachScroll = HorizontalScrollView(this); attachScroll.isHorizontalScrollBarEnabled = false; attachScroll.addView(attachRow)
     box.addView(attachScroll, LinearLayout.LayoutParams(-1, -2))
 
+    // Reply quote banner (WhatsApp-style)
+    val rb = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = bg(SURF2, 14); setPadding(dp(12), dp(8), dp(10), dp(8)); visibility = View.GONE }
+    val rbText = tv("", 12f, SUB); rbText.maxLines = 2
+    rb.addView(rbText, LinearLayout.LayoutParams(0, -2, 1f))
+    val rbClose = tv("✕", 16f, SUB); rbClose.setPadding(dp(10), dp(4), dp(4), dp(4)); rbClose.setOnClickListener { Bus.clearPendingReply(); hideReplyBanner() }
+    rb.addView(rbClose)
+    rb.setOnClickListener { Bus.pendingReplyToId.takeIf { it > 0L }?.let { scrollToMsg(it) } }
+    replyBanner = rb; replyBannerText = rbText
+    val rbLp = LinearLayout.LayoutParams(-1, -2); rbLp.setMargins(dp(10), dp(4), dp(10), 0)
+    box.addView(rb, rbLp)
+
     // Gemini-style bottom composer
     val composerWrap = LinearLayout(this); composerWrap.orientation = LinearLayout.HORIZONTAL; composerWrap.gravity = Gravity.BOTTOM
     composerWrap.setPadding(dp(10), dp(6), dp(10), dp(10))
@@ -687,23 +700,30 @@ class MainActivity : AppCompatActivity() {
       else append("Please review this attachment and summarize key details/instructions.")
     }.trim()
 
+    val replyToId = Bus.pendingReplyToId
+    val replyPrev = Bus.pendingReplyPreview
+    val displayForModel = if (replyToId > 0L && replyPrev.isNotBlank()) "Replying to: ${replyPrev}\n\n$display" else display
+
     // Show in chat as user message
-    Bus.add("you", display, true)
+    Bus.add("you", display, true, replyToId, replyPrev)
+    Bus.clearPendingReply()
+    hideReplyBanner()
     composerInput?.text?.clear()
     pendingAttachments.clear()
     renderPendingAttachments()
     updateComposerButtons()
 
+    val textForAgent = if (replyToId > 0L && replyPrev.isNotBlank()) "Replying to: ${replyPrev}\nUser: $text" else text
     // Process attachments as active references (summary-first, NO auto-save to Learning)
     if (atts.isNotEmpty()) {
-      processChatAttachments(atts, text)
+      processChatAttachments(atts, textForAgent)
       return
     }
 
     // Plain text / URL-as-reference
     if (typedUrl != null) {
       val att = PendingAttachment(kind = if (GuideIngestor.isVideoUrl(typedUrl)) "url" else "url", name = typedUrl.take(60), url = typedUrl, mime = "text/uri-list")
-      processChatAttachments(listOf(att), text)
+      processChatAttachments(listOf(att), textForAgent)
       return
     }
 
@@ -983,51 +1003,241 @@ ${ref.take(12000)}"""
     return card
   }
 
+  private fun showReplyBanner() {
+    val p = Bus.pendingReplyPreview
+    if (p.isBlank()) { hideReplyBanner(); return }
+    replyBannerText?.text = p
+    replyBanner?.visibility = View.VISIBLE
+  }
+  private fun hideReplyBanner() { replyBanner?.visibility = View.GONE }
+  private fun setReplyTarget(m: Msg) {
+    Bus.setPendingReply(m)
+    showReplyBanner()
+    composerInput?.requestFocus()
+  }
+  private fun scrollToMsg(id: Long) {
+    val tv = shown[id] ?: return
+    val row = tv.parent as? View ?: return
+    chatScroll.post { chatScroll.smoothScrollTo(0, (row.top - dp(40)).coerceAtLeast(0)) }
+  }
+
+  private val selectedMsgIds = linkedSetOf<Long>()
+  private var selectionMode = false
+
+  private fun toggleMsgSelection(m: Msg) {
+    if (selectedMsgIds.contains(m.id)) selectedMsgIds.remove(m.id) else selectedMsgIds.add(m.id)
+    if (selectedMsgIds.isEmpty()) selectionMode = false
+    refresh()
+  }
+
+  private fun extractUrls(text: String): List<String> = Regex("https?://[^\\s)]+").findAll(text).map { it.value.trimEnd('.', ',', ')') }.distinct().toList()
+
+  private fun showMessageActions(m: Msg) {
+    val body = parseMsgAttachments(m.text).second.ifBlank { m.text }
+    val urls = extractUrls(m.text)
+    val items = mutableListOf("Reply", "Copy", "Share", "Select / Multi-select", "Add to Memory / Knowledge", "Web Search", "Background Research", "Create Task", "Schedule Task")
+    android.app.AlertDialog.Builder(this)
+      .setTitle("Message actions")
+      .setItems(items.toTypedArray()) { _, which ->
+        when (items[which]) {
+          "Reply" -> setReplyTarget(m)
+          "Copy" -> {
+            val txt = if (selectionMode && selectedMsgIds.isNotEmpty()) Bus.msgs.filter { selectedMsgIds.contains(it.id) }.joinToString("\n\n") { it.text } else body
+            val cm = getSystemService(android.content.ClipboardManager::class.java)
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Saara message", txt))
+            toast("Copied")
+          }
+          "Share" -> {
+            val txt = if (selectionMode && selectedMsgIds.isNotEmpty()) Bus.msgs.filter { selectedMsgIds.contains(it.id) }.joinToString("\n\n") { it.text } else body
+            val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, txt)
+            startActivity(Intent.createChooser(i, "Share message"))
+          }
+          "Select / Multi-select" -> { selectionMode = true; toggleMsgSelection(m); toast("Selection mode: tap messages to select, then long-press for bulk actions") }
+          "Add to Memory / Knowledge" -> {
+            val input = EditText(this); input.setText(body.take(500)); input.hint = "Memory text (optional tag: #work #personal)"
+            android.app.AlertDialog.Builder(this).setTitle("Save to Memory").setView(input)
+              .setPositiveButton("Save") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty().ifBlank { body.take(500) }
+                val cat = when { txt.contains("#work") -> "work"; txt.contains("#personal") -> "personal"; txt.contains("#pref") -> "preferences"; else -> "general" }
+                val ok = Db.get(this).factAdd(cat, txt.take(500), source = "chat_action")
+                toast(if (ok) "Saved to memory" else "Already in memory")
+              }.setNegativeButton("Cancel", null).show()
+          }
+          "Web Search" -> {
+            val q = if (urls.isNotEmpty()) urls.first() else body.take(120)
+            try { startActivity(Intent(this, InternalBrowserActivity::class.java).putExtra("url", "https://www.google.com/search?q=" + android.net.Uri.encode(q)).putExtra("goal", "Search: $q")) } catch (_: Exception) { toast("Browser unavailable") }
+          }
+          "Background Research" -> {
+            val q = if (urls.isNotEmpty()) urls.first() else body.take(200)
+            Toast.makeText(this, "Background research started...", Toast.LENGTH_SHORT).show()
+            Thread {
+              val result = try {
+                if (urls.isNotEmpty()) {
+                  val r = HeadlessResearcher.fetchUrlContent(urls.first(), this, allowDomFallback = true)
+                  if (r.blockedReason.isNotBlank()) "Background fetch blocked: ${r.blockedReason}\nURL: ${r.finalUrl}" else "Background fetch: ${r.title}\n${r.finalUrl}\n\n${r.text.take(1500)}"
+                } else {
+                  val j = HeadlessResearcher.webResearch(this, q, 4)
+                  j.optString("summary").ifBlank { j.toString().take(1500) }
+                }
+              } catch (e: Exception) { "Background research error: ${e.message}" }
+              runOnUiThread { Bus.add("saara", result.take(3000), true) }
+            }.start()
+          }
+          "Create Task" -> {
+            val input = EditText(this); input.setText(body.take(180)); input.hint = "Task"
+            android.app.AlertDialog.Builder(this).setTitle("Create Task").setView(input)
+              .setPositiveButton("Create") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty(); if (txt.isBlank()) return@setPositiveButton
+                Db.get(this).taskAdd(System.currentTimeMillis(), txt, 0L)
+                Bus.add("system", "✅ Task created: $txt", true)
+                refresh()
+              }.setNegativeButton("Cancel", null).show()
+          }
+          "Schedule Task" -> {
+            val input = EditText(this); input.setText(body.take(180)); input.hint = "Task"
+            android.app.AlertDialog.Builder(this).setTitle("Schedule Task").setView(input)
+              .setPositiveButton("Next") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty(); if (txt.isBlank()) return@setPositiveButton
+                val cal = java.util.Calendar.getInstance()
+                android.app.DatePickerDialog(this, { _, y, mo, d ->
+                  android.app.TimePickerDialog(this, { _, h, mi ->
+                    cal.set(y, mo, d, h, mi, 0)
+                    Db.get(this).taskAdd(cal.timeInMillis, txt, 0L)
+                    Bus.add("system", "✅ Task scheduled: $txt (${android.text.format.DateFormat.format("dd MMM hh:mm a", cal.timeInMillis)})", true)
+                    refresh()
+                  }, cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE), false).show()
+                }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show()
+              }.setNegativeButton("Cancel", null).show()
+          }
+        }
+      }.setNegativeButton("Close", null).show()
+  }
+
+  private fun formatChatText(raw: String): CharSequence {
+    var s = raw.replace("\r\n", "\n")
+    // strip markdown headings
+    s = s.replace(Regex("(?m)^#{1,6}\\s+"), "")
+    // bullets keep as-is but normalize
+    s = s.replace(Regex("(?m)^[-*]\\s+"), "• ")
+    // inline code
+    s = s.replace(Regex("`([^`]+)`"), "$1")
+    // bold/italic markers (simple)
+    val b = android.text.SpannableStringBuilder(s)
+    val bold = Regex("\\*\\*(.+?)\\*\\*")
+    while (true) {
+      val m = bold.find(b.toString()) ?: break
+      val start = m.range.first
+      val end = m.range.last + 1
+      val inner = m.groupValues[1]
+      b.replace(start, end, inner)
+      b.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, start + inner.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    val ital = Regex("(?<!\\*)\\*(?!\\*)(.+?)(?<!\\*)\\*(?!\\*)")
+    var guard = 0
+    while (guard++ < 30) {
+      val m = ital.find(b.toString()) ?: break
+      val start = m.range.first; val end = m.range.last + 1; val inner = m.groupValues[1]
+      b.replace(start, end, inner)
+      b.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.ITALIC), start, start + inner.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+    android.text.util.Linkify.addLinks(b, android.text.util.Linkify.WEB_URLS)
+    return b
+  }
+
   private fun msgRow(m: Msg): Pair<View, TextView> {
     val (atts, bodyText) = parseMsgAttachments(m.text)
     val displayBody = bodyText.ifBlank { if (atts.isNotEmpty()) "(attachment)" else m.text }
-    val t = tv(fmtBody(displayBody, m), 15f)
+    val t = tv("", 15f)
+    t.text = formatChatText(displayBody)
+    t.setTextIsSelectable(false)
+    t.movementMethod = android.text.method.LinkMovementMethod.getInstance()
     val maxW = (resources.displayMetrics.widthPixels * 0.80).toInt()
-    fun withAttachments(content: View, tView: TextView): Pair<View, TextView> {
-      if (atts.isEmpty()) return content to tView
+    fun makeBubble(content: TextView, you: Boolean): LinearLayout {
       val wrap = LinearLayout(this); wrap.orientation = LinearLayout.VERTICAL
-      if (m.role == "you") wrap.gravity = Gravity.END
-      for (a in atts) {
-        val c = attachmentCard(a.first, a.second, a.third)
-        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, -2); lp.bottomMargin = dp(4); lp.gravity = if (m.role == "you") Gravity.END else Gravity.START
-        wrap.addView(c, lp)
+      if (m.replyPreview.isNotBlank()) {
+        val q = tv(m.replyPreview, 11f, SUB)
+        q.maxLines = 2
+        q.background = bg(if (you) 0x33444444 else SURF2, 10)
+        q.setPadding(dp(8), dp(6), dp(8), dp(6))
+        val qlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, -2); qlp.bottomMargin = dp(4); qlp.gravity = if (you) Gravity.END else Gravity.START
+        wrap.addView(q, qlp)
+        q.setOnClickListener { if (m.replyToId > 0L) scrollToMsg(m.replyToId) }
       }
-      wrap.addView(content)
-      return wrap to tView
+      val blp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, -2); blp.gravity = if (you) Gravity.END else Gravity.START
+      wrap.addView(content, blp)
+      return wrap
     }
+    fun attachGestures(row: View, bubble: View) {
+      var downX = 0f; var downY = 0f; var dragging = false; var longPressed = false
+      val slop = dp(18).toFloat(); val trigger = dp(72).toFloat()
+      bubble.setOnLongClickListener { longPressed = true; try { bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) } catch (_: Exception) {}; showMessageActions(m); true }
+      bubble.setOnTouchListener { _, ev ->
+        when (ev.actionMasked) {
+          android.view.MotionEvent.ACTION_DOWN -> { downX = ev.rawX; downY = ev.rawY; dragging = false; longPressed = false; false }
+          android.view.MotionEvent.ACTION_MOVE -> {
+            val dx = ev.rawX - downX; val dy = ev.rawY - downY
+            if (!dragging && kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) {
+              dragging = true
+              if (bubble.parent?.parent is android.view.ViewGroup) (bubble.parent?.parent as android.view.ViewGroup).requestDisallowInterceptTouchEvent(true)
+            }
+            if (dragging) {
+              val tx = dx.coerceIn(0f, trigger + dp(24).toFloat())
+              bubble.translationX = tx
+              true
+            } else false
+          }
+          android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+            val dx = ev.rawX - downX
+            if (dragging) {
+              if (dx >= trigger) {
+                try { bubble.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
+                setReplyTarget(m)
+              }
+              bubble.animate().translationX(0f).setDuration(120).start()
+              dragging = false
+              true
+            } else {
+              bubble.translationX = 0f
+              false
+            }
+          }
+          else -> false
+        }
+      }
+    }
+
     when (m.role) {
       "you" -> {
         t.background = bg(SURF2, 20); t.setPadding(dp(14), dp(10), dp(14), dp(10)); t.maxWidth = maxW
         val row = LinearLayout(this); row.gravity = Gravity.END
-        if (atts.isEmpty()) { row.addView(t); return row to t }
-        val wrap = LinearLayout(this); wrap.orientation = LinearLayout.VERTICAL; wrap.gravity = Gravity.END
-        for (a in atts) { val c = attachmentCard(a.first, a.second, a.third); val lp = LinearLayout.LayoutParams(-2, -2); lp.bottomMargin = dp(4); lp.gravity = Gravity.END; wrap.addView(c, lp) }
-        wrap.addView(t); row.addView(wrap); return row to t
+        val bubble = makeBubble(t, true)
+        if (atts.isNotEmpty()) {
+          val wrap = LinearLayout(this); wrap.orientation = LinearLayout.VERTICAL; wrap.gravity = Gravity.END
+          for (a in atts) { val c = attachmentCard(a.first, a.second, a.third); val lp = LinearLayout.LayoutParams(-2, -2); lp.bottomMargin = dp(4); lp.gravity = Gravity.END; wrap.addView(c, lp) }
+          wrap.addView(bubble); row.addView(wrap); attachGestures(row, bubble); return row to t
+        }
+        row.addView(bubble); attachGestures(row, bubble); return row to t
       }
       "saara" -> {
         val row = LinearLayout(this); row.gravity = Gravity.TOP
         val av = ImageView(this); av.setImageResource(R.drawable.logo_symbol); av.background = bg(0xFFF8FAF9.toInt(), 12); av.clipToOutline = true
         row.addView(av, LinearLayout.LayoutParams(dp(24), dp(24)))
         t.setPadding(dp(10), 0, 0, 0); t.textSize = 16f; t.maxWidth = maxW + dp(20)
-        row.addView(t); return row to t
+        val bubble = makeBubble(t, false)
+        row.addView(bubble); attachGestures(row, bubble); return row to t
       }
       "tool" -> {
         t.textSize = 12f; t.setTextColor(SUB); t.background = bg(SURF, 12); t.setPadding(dp(10), dp(5), dp(10), dp(5))
-        val row = LinearLayout(this); row.addView(t); return row to t
+        val row = LinearLayout(this); val bubble = makeBubble(t, false); row.addView(bubble); attachGestures(row, bubble); return row to t
       }
       else -> {
         val summary = displayBody.startsWith("Done:") || displayBody.startsWith("Couldn't complete") || displayBody.startsWith("✅")
         if (summary) {
           t.textSize = 13f; t.setTextColor(TXT); t.background = bg(SURF, 14); t.setPadding(dp(12), dp(8), dp(12), dp(8)); t.maxWidth = maxW
-          val row = LinearLayout(this); row.gravity = Gravity.START; row.addView(t); return row to t
+          val row = LinearLayout(this); row.gravity = Gravity.START; val bubble = makeBubble(t, false); row.addView(bubble); attachGestures(row, bubble); return row to t
         }
         t.textSize = 12f; t.setTextColor(SUB); t.gravity = Gravity.CENTER
-        val row = LinearLayout(this); row.gravity = Gravity.CENTER; row.addView(t); return row to t
+        val row = LinearLayout(this); row.gravity = Gravity.CENTER; val bubble = makeBubble(t, false); row.addView(bubble); attachGestures(row, bubble); return row to t
       }
     }
   }
@@ -3194,6 +3404,7 @@ ${text.take(12000)}"""
     screenChip.text = if (Bus.screenOn) (if (Bus.screenAuto) "🖥 Screen: AUTO" else "🖥 Screen: ON") else "🖥 Screen"
     screenChip.background = bg(if (Bus.screenOn) ACC2 else SURF2, 18)
     updateComposerButtons()
+    if (Bus.pendingReplyPreview.isNotBlank()) showReplyBanner() else hideReplyBanner()
 
     val snap = synchronized(Bus) { ArrayList(Bus.msgs) }
     if (snap.isEmpty() && chatList.childCount > 0) { chatList.removeAllViews(); shown.clear(); lastId = 0; firstId = Long.MAX_VALUE; noMore = false }
@@ -3202,7 +3413,10 @@ ${text.take(12000)}"""
     for (m in snap) {
       if (Bus.isChatNoise(m.role, m.text)) continue
       val t = shown[m.id]
-      if (t != null) { val s = fmt(m); if (t.text.toString() != s) { t.text = s; changed = true } }
+      if (t != null) {
+        val s = fmtBody(parseMsgAttachments(m.text).second.ifBlank { m.text }, m)
+        if (t.text.toString() != s) { t.text = formatChatText(s); changed = true }
+      }
       else if (m.id > lastId) {
         val prev = snap.lastOrNull { it.id < m.id && !Bus.isChatNoise(it.role, it.text) }
         if (prev == null || !sameDay(prev.ts, m.ts)) chatList.addView(dateLabel(m.ts), rowLp())

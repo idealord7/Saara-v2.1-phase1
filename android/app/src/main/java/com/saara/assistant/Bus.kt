@@ -124,7 +124,17 @@ object Bus {
     }
   }
 
-  fun add(role: String, text: String, fresh: Boolean = false) {
+  @Volatile var pendingReplyToId: Long = 0L
+  @Volatile var pendingReplyPreview: String = ""
+
+  fun setPendingReply(msg: Msg?) {
+    pendingReplyToId = msg?.id ?: 0L
+    pendingReplyPreview = if (msg == null) "" else ChatMessageUtils.quotePreview(msg)
+    fire()
+  }
+  fun clearPendingReply() { pendingReplyToId = 0L; pendingReplyPreview = ""; fire() }
+
+  fun add(role: String, text: String, fresh: Boolean = false, replyToId: Long = 0L, replyPreview: String = "") {
     if (isChatNoise(role, text)) { diag(role, text); return }
     synchronized(this) {
       val last = msgs.lastOrNull()
@@ -133,8 +143,8 @@ object Bus {
         try { db?.chatUpdate(last.id, last.text) } catch (_: Exception) {}
       } else {
         val now = System.currentTimeMillis()
-        val id = try { db?.chatInsert(role, text, now) ?: ++fallbackId } catch (_: Exception) { ++fallbackId }
-        msgs.add(Msg(id, role, text, now))
+        val id = try { db?.chatInsert(role, text, now, replyToId, replyPreview) ?: ++fallbackId } catch (_: Exception) { ++fallbackId }
+        msgs.add(Msg(id, role, text, now, replyToId, replyPreview))
         if (role == "you") userSeq++
       }
       lastRole = role; ended = false
