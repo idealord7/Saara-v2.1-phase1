@@ -90,7 +90,7 @@ class MainActivity : AppCompatActivity() {
   private var settingsSearchQuery = ""
   private var settingsCategory = "All"
   private var wakePhrasesCollapsed = true
-  private val settingsCategoryOrder = listOf("All", "Features", "Task Graph & Audit", "App UI Rules", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion", "Appearance")
+  private val settingsCategoryOrder = listOf("All", "Features", "Task Graph & Audit", "Connections", "Background Search", "App UI Rules", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion", "Appearance")
   private val settingsCategoryChips = LinkedHashMap<String, TextView>()
   private val shown = HashMap<Long, TextView>()
   private var lastId = 0L
@@ -438,20 +438,16 @@ class MainActivity : AppCompatActivity() {
 
     drawerSection(parent, "QUICK ACTIONS")
     drawerRow(parent, "🧾", "Terminal / Logs", "Diagnostics and runtime logs", { showDiagnosticsDialog() })
-    drawerRow(parent, "🎮", "UI & Game Lab", "Gestures, hit-map, markers, UI actions", { openSettingsCategory("Screen & Automation") })
     drawerRow(parent, "🌐", "Browser / Web", "Internal browser, web tasks, research", { toggleDrawer(false); startActivity(Intent(this, InternalBrowserActivity::class.java)) })
-    drawerRow(parent, "♿", "Accessibility", "Open accessibility service settings", { try { startActivity(Intent(RestrictedSettingsSupport.accessibilityAction()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) { toast("Accessibility settings unavailable") } })
-    drawerRow(parent, "🔓", "Grant Restricted Permission", "Fix Android restricted-settings block for Accessibility", { toggleDrawer(false); showRestrictedSettingsHelp() })
+    drawerRow(parent, "🔌", "Connection", "Connectors: Sheets, GitHub, Meta & APIs", { openSettingsCategory("Connections") })
+    drawerRow(parent, "🔎", "Background Search", "Headless web search & URL research", { openBackgroundSearchScreen() })
 
     drawerSection(parent, "SYSTEM")
+    drawerRow(parent, "🔓", "Grant Restricted Permission", "Fix Android restricted-settings block for Accessibility", { toggleDrawer(false); showRestrictedSettingsHelp() })
     drawerRow(parent, "⚙️", "Settings", "All grouped settings", { select(3) })
-    drawerRow(parent, "🛡️", "Saara Rules & Safety", "Per-app rules, payment/sensitive gates", { openSettingsCategory("App UI Rules") })
-    drawerRow(parent, "📱", "Device / Sync", "Permissions, power, keep-alive", { openSettingsCategory("Permissions & Access") })
 
     drawerSection(parent, "MORE")
-    drawerRow(parent, "🔒", "Privacy", "Data, safety, permissions", { openSettingsCategory("Permissions & Access") })
-    drawerRow(parent, "ℹ️", "About", "Version and app info", { openSettingsCategory("Memory & Data") })
-    drawerRow(parent, "🩺", "Diagnostics", "Health check and debug", { showDiagnosticsDialog() })
+    drawerRow(parent, "ℹ️", "About", "Version and app info", { openAboutScreen() })
   }
 
   private fun openSettingsCategory(cat: String) {
@@ -459,6 +455,14 @@ class MainActivity : AppCompatActivity() {
     select(3)
     paintSettingsCategoryChips()
     rebuildSettings(force = true, keepScroll = false)
+  }
+
+  private fun openBackgroundSearchScreen() {
+    try { startActivity(Intent(this, BackgroundSearchActivity::class.java)) } catch (_: Exception) { toast("Background Search unavailable") }
+  }
+
+  private fun openAboutScreen() {
+    try { startActivity(Intent(this, AboutActivity::class.java)) } catch (_: Exception) { toast("About unavailable") }
   }
 
   private fun buildChat(): View {
@@ -1719,7 +1723,7 @@ ${ref.take(12000)}"""
 
     // ---- FEATURES (catalog) ----
     addCategory("Features", "Features", "Saara app-er sob features ek jaygay. Tap kore group expand/collapse korun.", listOf(
-      arrayOf("features list all capabilities catalog what saara can do", "features", "catalog", "capabilities") to { r ->
+      arrayOf("features list all capabilities catalog what saara can do connection connector sheets github meta api background search research", "features", "catalog", "capabilities", "connection", "research") to { r ->
         val c = card(r)
         c.addView(tv("All Features", 16f, bold = true))
         c.addView(tv("Click a group to see features. Future features can be added here as new groups/items.", 12f, SUB))
@@ -1762,9 +1766,15 @@ ${ref.take(12000)}"""
           Triple("🌐", "Web, Research & Learning", listOf(
             "Web assist" to "Open/fetch/search/save web procedures for portal workflows.",
             "Auto research/compare" to "Research query/URLs with summary, source links, differences, action suggestion.",
+            "Background Search" to "Headless web search & URL research in background (no foreground browser). Read-only with citations.",
             "Guide learning" to "Learn from links/files/images/videos and save reusable guides.",
             "Skill/Playbook store (no-code)" to "Save/list/get/delete custom skills/playbooks.",
             "Structured export / table inspect" to "inspect_table and export_structured (JSON/CSV/Sheets/AppSheet payload)."
+          )),
+          Triple("🔌", "Connections & Integrations", listOf(
+            "Connection manager" to "Connectors: Google Sheets, GitHub (extensible), Meta/custom APIs. Headless background actions with secure config.",
+            "Google Sheets connector" to "Read/append/update sheets via secure config (no foreground UI, fail-closed writes).",
+            "Background connector framework" to "Universal connector contract with secret redaction and confirmation for destructive/bulk writes."
           )),
           Triple("📋", "Productivity & Personal Assistant", listOf(
             "Daily briefing" to "Summary of pending tasks/session/reminders/chat context with action suggestions.",
@@ -1818,6 +1828,21 @@ ${ref.take(12000)}"""
             val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
             row.addView(tv("• ${item.first}", 13f, TXT, true))
             row.addView(tv(item.second, 12f, SUB))
+            when (item.first) {
+              "Connection manager" -> {
+                val st = if (ConnectorRegistry.get("google_sheets")?.isConfigured(this) == true) "Status: Google Sheets configured" else "Status: not configured (tap to open)"
+                row.addView(tv(st, 11f, if (st.contains("configured") && !st.contains("not")) GOOD else WARN))
+                row.addView(tv("Tap to open →", 11f, ACC2))
+                row.isClickable = true; row.isFocusable = true
+                row.setOnClickListener { openSettingsCategory("Connections") }
+              }
+              "Background Search" -> {
+                row.addView(tv("Status: ready (headless)", 11f, GOOD))
+                row.addView(tv("Tap to open →", 11f, ACC2))
+                row.isClickable = true; row.isFocusable = true
+                row.setOnClickListener { openBackgroundSearchScreen() }
+              }
+            }
             body.addView(row)
           }
           header.setOnClickListener {
@@ -1860,6 +1885,52 @@ ${ref.take(12000)}"""
         c.addView(btn("Clear Audit Log", SURF2) {
           Prefs.plain(this).edit().putString("action_audit_v1", "[]").apply(); refresh(); toast("Audit log cleared")
         }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
+      }
+    ))
+
+    // ---- CONNECTIONS ----
+    addCategory("Connections", "Connections", "Background connectors and integrations (headless).", listOf(
+      arrayOf("connection connector sheets google sheets github meta api integrations webhook token background connector", "connection", "connector", "sheets", "github", "meta", "api") to { r ->
+        val c = card(r)
+        c.addView(tv("Connection Manager", 16f, bold = true))
+        c.addView(tv("Configure background connectors. Secrets are stored in secure prefs and redacted from logs. No foreground UI automation.", 12f, SUB))
+        val status = tv("", 12f, TXT)
+        fun refresh() {
+          val gs = ConnectorRegistry.get("google_sheets")
+          val configured = gs?.isConfigured(this) == true
+          val p = Prefs.plain(this)
+          val hasToken = !Prefs.secure(this).getString("connector_gsheets_bearer_token", "").isNullOrBlank()
+          status.text = "Google Sheets: ${if (configured) "configured" else "not configured"}\nSpreadsheet ID: ${p.getString("connector_gsheets_spreadsheet_id", "")}\nDefault range: ${p.getString("connector_gsheets_default_range", "Sheet1!A1:Z100")}\nBearer token saved: $hasToken\n\nGitHub / Meta / custom APIs: extensible via Connector framework (coming next connectors)."
+        }
+        refresh(); c.addView(status)
+        val sheetId = edit("Google Sheets Spreadsheet ID"); sheetId.setText(Prefs.plain(this).getString("connector_gsheets_spreadsheet_id", "")); c.addView(sheetId)
+        val range = edit("Default range (e.g. Sheet1!A1:Z100)"); range.setText(Prefs.plain(this).getString("connector_gsheets_default_range", "Sheet1!A1:Z100")); c.addView(range)
+        val token = edit("Bearer token (stored securely; leave blank to keep existing)"); c.addView(token)
+        c.addView(btn("Save Google Sheets Config", ACC2) {
+          val pe = Prefs.plain(this).edit()
+          pe.putString("connector_gsheets_spreadsheet_id", sheetId.text.toString().trim())
+          pe.putString("connector_gsheets_default_range", range.text.toString().trim().ifBlank { "Sheet1!A1:Z100" })
+          pe.apply()
+          val t = token.text.toString().trim()
+          if (t.isNotBlank()) Prefs.secure(this).edit().putString("connector_gsheets_bearer_token", t).apply()
+          token.setText("")
+          refresh(); toast("Connector config saved")
+        }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
+        c.addView(btn("Health Check", SURF2) {
+          val r = ConnectorRegistry.execute(this, "google_sheets", "health", org.json.JSONObject())
+          toast(if (r.ok) r.message else r.message)
+          refresh()
+        }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
+      }
+    ))
+
+    // ---- BACKGROUND SEARCH ----
+    addCategory("Background Search", "Background Search", "Headless web search and URL research (no foreground browser).", listOf(
+      arrayOf("background search research headless web url fetch citations summary", "background", "search", "research", "headless", "url") to { r ->
+        val c = card(r)
+        c.addView(tv("Background Search / Research", 16f, bold = true))
+        c.addView(tv("Runs headless web search + URL extraction in background. Read-only, citations included, blocked/login/CAPTCHA pages reported (no fabrication).", 12f, SUB))
+        c.addView(btn("Open Background Search", ACC2) { openBackgroundSearchScreen() }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
       }
     ))
 
