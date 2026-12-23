@@ -88,6 +88,8 @@ class MainActivity : AppCompatActivity() {
   private var settingsSearchInput: EditText? = null
   private var lastSettingsRebuild = 0L
   private var settingsSearchQuery = ""
+  private var settingsSearchVisible = true
+  private var settingsSuggestionsBox: LinearLayout? = null
   private var settingsCategory = "All"
   private var wakePhrasesCollapsed = true
   private val settingsCategoryOrder = listOf("All", "Features", "Task Graph & Audit", "Connections", "Background Search", "App UI Rules", "Permissions & Access", "AI & Models", "Voice & Wake", "Screen & Automation", "Auto-Reply & Rules", "Memory & Data", "Power & Battery", "Persona & Companion", "Appearance")
@@ -2131,6 +2133,17 @@ ${ref.take(12000)}"""
           toast(if (r.ok) r.message else r.message)
           refresh()
         }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
+
+        c.addView(tv("AppSheet webhook (consolidated)", 14f, TXT, true).apply { setPadding(0, dp(14), 0, dp(4)) })
+        c.addView(tv("Used for staff-wise day-book submission after confirmation.", 12f, SUB))
+        val wh = edit("AppSheet webhook URL (https://...)")
+        wh.setText(Prefs.plain(this).getString("appsheet_webhook_url", ""))
+        c.addView(wh)
+        c.addView(btn("Save AppSheet webhook", SURF2) {
+          val url = wh.text.toString().trim()
+          if (url.isNotBlank() && !url.startsWith("https://")) { toast("Use a valid https:// webhook URL"); return@btn }
+          Prefs.plain(this).edit().putString("appsheet_webhook_url", url).apply(); toast(if (url.isBlank()) "Webhook cleared" else "AppSheet webhook saved")
+        }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
       }
     ))
 
@@ -3153,7 +3166,16 @@ ${text.take(12000)}"""
 
   private fun addSettingsUpdater(u: () -> Unit) { settingsUpdaters.add(u); updaters.add(u) }
 
-  private fun settingsCatAllowed(cat: String): Boolean = settingsCategory == "All" || settingsCategory == cat
+  private fun settingsCatAllowed(cat: String): Boolean {
+    if (settingsCategory == "All") return true
+    if (settingsCategory == cat) return true
+    if (settingsCategory.startsWith("SEC:")) {
+      val secName = settingsCategory.removePrefix("SEC:")
+      val sec = consolidatedSettingsSections().firstOrNull { it.title == secName } ?: return false
+      return sec.cats.contains(cat)
+    }
+    return false
+  }
 
   private fun settingsQueryMatch(vararg parts: String?): Boolean {
     val q = settingsSearchQuery.trim().lowercase(Locale.getDefault())
@@ -3177,24 +3199,24 @@ ${text.take(12000)}"""
     else -> "⚙️" to "Settings"
   }
 
+  private fun consolidatedSettingsSections() = SettingsUiModel.sections()
+
   private fun buildSettingsHub(content: LinearLayout) {
     val c = card(content)
     c.addView(tv("SETTINGS", 12f, SUB, true))
     c.addView(tv("Manage your Saara setup", 20f, TXT, true))
-    c.addView(tv("Grouped settings with clean sub-screens. Use search to jump to any option.", 12f, SUB))
-    settingsCategoryOrder.filter { it != "All" }.forEach { cat ->
-      val (icon, sub) = settingsHubMeta(cat)
+    c.addView(tv("Grouped sections. Use search to jump to any setting or feature.", 12f, SUB))
+    consolidatedSettingsSections().forEach { sec ->
       val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, dp(12)) }
-      val badge = tv(icon, 16f); badge.gravity = Gravity.CENTER; badge.background = bg(SURF2, 12); badge.setPadding(dp(8), dp(6), dp(8), dp(6))
+      val badge = tv(sec.icon, 16f); badge.gravity = Gravity.CENTER; badge.background = bg(SURF2, 12); badge.setPadding(dp(8), dp(6), dp(8), dp(6))
       row.addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)))
       val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12),0,0,0) }
-      col.addView(tv(cat, 15f, TXT, true))
-      col.addView(tv(sub, 12f, SUB))
+      col.addView(tv(sec.title, 15f, TXT, true))
+      col.addView(tv(sec.subtitle, 12f, SUB))
       row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
       row.addView(tv("›", 20f, SUB))
       row.setOnClickListener {
-        settingsCategory = cat
-        paintSettingsCategoryChips()
+        settingsCategory = "SEC:" + sec.title
         rebuildSettings(force = true, keepScroll = false)
       }
       c.addView(row)
@@ -3212,12 +3234,42 @@ ${text.take(12000)}"""
     updaters.removeAll { settingsUpdaters.contains(it) }
     settingsUpdaters.clear()
     content.removeAllViews()
-    if (settingsSearchQuery.isBlank() && settingsCategory == "All") {
+
+    // Suggestions
+    val sugBox = settingsSuggestionsBox
+    if (sugBox != null) {
+      sugBox.removeAllViews()
+      val q = settingsSearchQuery.trim()
+      val suggestions = if (settingsSearchVisible && q.isNotBlank()) SettingsSearchIndex.suggest(q, 8) else emptyList()
+      sugBox.visibility = if (suggestions.isEmpty()) View.GONE else View.VISIBLE
+      suggestions.forEach { e ->
+        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = bg(SURF2, 12); setPadding(dp(10), dp(8), dp(10), dp(8)) }
+        row.addView(tv("${e.title}  •  ${e.groupName}", 13f, TXT, true))
+        row.addView(tv(e.description, 11f, SUB))
+        row.setOnClickListener {
+          when (e.route) {
+            "background_search" -> openBackgroundSearchScreen()
+            "connections" -> openSettingsCategory("Connections")
+            "Features" -> openSettingsCategory("Features")
+            else -> { settingsCategory = e.route; rebuildSettings(force = true, keepScroll = false) }
+          }
+        }
+        sugBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+      }
+    }
+
+    val isFeatures = settingsCategory == "Features"
+    val isSection = settingsCategory.startsWith("SEC:")
+    if (settingsSearchQuery.isBlank() && settingsCategory == "All" && !isFeatures) {
       buildSettingsHub(content)
     } else {
-      if (settingsCategory != "All" && settingsSearchQuery.isBlank()) {
-        val back = btn("← All Settings", SURF2) { settingsCategory = "All"; paintSettingsCategoryChips(); rebuildSettings(force = true, keepScroll = false) }
+      if (!isFeatures && settingsCategory != "All" && settingsSearchQuery.isBlank()) {
+        val back = btn("← All Settings", SURF2) { settingsCategory = "All"; rebuildSettings(force = true, keepScroll = false) }
         content.addView(back, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) })
+        if (isSection) {
+          val name = settingsCategory.removePrefix("SEC:")
+          content.addView(tv(name, 18f, TXT, true).apply { setPadding(0, 0, 0, dp(6)) })
+        }
       }
       addFeatures(content)
       if (settingsSearchQuery.isNotBlank() || settingsCategory != "All") {
@@ -3237,15 +3289,38 @@ ${text.take(12000)}"""
     val (sv, root) = page()
     settingsScroll = sv
     settingsRoot = root
-    heading(root, "Settings")
-    root.addView(tv("Search and filter all settings instantly.", 13f, SUB))
+    heading(root, "Settings & Features")
 
-    val searchCard = card(root)
-    val search = edit("Search settings (wake, model, reply, clipboard, memory...)")
+    val top = card(root)
+    val modeRow = LinearLayout(this); modeRow.orientation = LinearLayout.HORIZONTAL; modeRow.gravity = Gravity.CENTER_VERTICAL
+    fun modeBtn(label: String, onClick: () -> Unit): TextView = tv(label, 13f, TXT, true).apply {
+      setPadding(dp(14), dp(10), dp(14), dp(10)); gravity = Gravity.CENTER; setOnClickListener { onClick() }
+    }
+    val settingsModeBtn = modeBtn("Settings") {
+      settingsCategory = "All"
+      settingsSearchVisible = settingsSearchVisible
+      rebuildSettings(force = true, keepScroll = false)
+    }
+    val featuresModeBtn = modeBtn("Features") {
+      settingsCategory = "Features"
+      settingsSearchVisible = settingsSearchVisible
+      rebuildSettings(force = true, keepScroll = false)
+    }
+    val searchToggle = tv("🔍", 16f, TXT, true).apply {
+      setPadding(dp(12), dp(10), dp(12), dp(10)); gravity = Gravity.CENTER
+      setOnClickListener { settingsSearchVisible = !settingsSearchVisible; rebuildSettings(force = true, keepScroll = false) }
+    }
+    modeRow.addView(settingsModeBtn, LinearLayout.LayoutParams(0, -2, 1f))
+    modeRow.addView(featuresModeBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+    modeRow.addView(searchToggle, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+    top.addView(modeRow)
+
+    val search = edit("Search settings, features, keywords...")
     search.setSingleLine(true)
     search.imeOptions = EditorInfo.IME_ACTION_DONE
     search.setText(settingsSearchQuery)
     search.setSelection(search.text?.length ?: 0)
+    search.visibility = if (settingsSearchVisible) View.VISIBLE else View.GONE
     search.doAfterTextChanged {
       val q = it?.toString() ?: ""
       if (q != settingsSearchQuery) {
@@ -3254,34 +3329,23 @@ ${text.take(12000)}"""
       }
     }
     settingsSearchInput = search
-    searchCard.addView(search)
+    top.addView(search, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
-    val featBtn = btn("✨ Open Features Tab", ACC2) {
-      settingsCategory = "Features"
-      paintSettingsCategoryChips()
-      rebuildSettings(force = true, keepScroll = false)
-    }
-    searchCard.addView(featBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+    // Dynamic suggestion list
+    val suggestionsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+    top.addView(suggestionsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+    settingsSuggestionsBox = suggestionsBox
 
-    val chipsRow = LinearLayout(this); chipsRow.orientation = LinearLayout.HORIZONTAL
-    settingsCategoryChips.clear()
-    for (cat in settingsCategoryOrder) {
-      val ch = chip(cat) {
-        if (settingsCategory != cat) {
-          settingsCategory = cat
-          paintSettingsCategoryChips()
-          rebuildSettings(force = true, keepScroll = false)
-        }
-      }
-      val lp = LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(8); lp.bottomMargin = dp(4)
-      chipsRow.addView(ch, lp)
-      settingsCategoryChips[cat] = ch
+    fun paintModes() {
+      val feat = settingsCategory == "Features"
+      settingsModeBtn.background = bg(if (!feat) ACC2 else SURF2, 16)
+      settingsModeBtn.setTextColor(if (!feat) Color.WHITE else TXT)
+      featuresModeBtn.background = bg(if (feat) ACC2 else SURF2, 16)
+      featuresModeBtn.setTextColor(if (feat) Color.WHITE else TXT)
+      searchToggle.background = bg(if (settingsSearchVisible) ACC2 else SURF2, 16)
+      searchToggle.setTextColor(if (settingsSearchVisible) Color.WHITE else TXT)
     }
-    val hs = HorizontalScrollView(this); hs.isHorizontalScrollBarEnabled = false
-    hs.addView(chipsRow)
-    val hslp = LinearLayout.LayoutParams(-1, -2); hslp.topMargin = dp(10)
-    searchCard.addView(hs, hslp)
-    paintSettingsCategoryChips()
+    paintModes()
 
     settingsContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     root.addView(settingsContent, LinearLayout.LayoutParams(-1, -2))
@@ -3290,6 +3354,7 @@ ${text.take(12000)}"""
   }
 
   private fun paintSettingsCategoryChips() {
+    // Legacy chip strip removed; kept as no-op for compatibility with existing calls.
     for ((cat, v) in settingsCategoryChips) {
       val sel = cat == settingsCategory
       v.background = bg(if (sel) ACC2 else SURF2, 18)
