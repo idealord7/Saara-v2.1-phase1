@@ -1204,6 +1204,8 @@ ${ref.take(12000)}"""
     val t = tv("", 15f)
     t.text = formatChatText(displayBody)
     t.setTextIsSelectable(false)
+    t.isLongClickable = true
+    t.linksClickable = true
     t.movementMethod = android.text.method.LinkMovementMethod.getInstance()
     val maxW = (resources.displayMetrics.widthPixels * 0.80).toInt()
     fun makeBubble(content: TextView, you: Boolean): LinearLayout {
@@ -1228,8 +1230,8 @@ ${ref.take(12000)}"""
       if (row is LinearLayout) {
         try { row.addView(replyIcon, 0, LinearLayout.LayoutParams(dp(28), -2).apply { gravity = Gravity.CENTER_VERTICAL; marginEnd = dp(4) }) } catch (_: Exception) {}
       }
-      bubble.setOnLongClickListener { longPressed = true; try { bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) } catch (_: Exception) {}; showMessageActions(m); true }
-      bubble.setOnTouchListener { _, ev ->
+      val longPress = View.OnLongClickListener { longPressed = true; try { bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) } catch (_: Exception) {}; showMessageActions(m); true }
+      val touch = View.OnTouchListener { _, ev ->
         when (ev.actionMasked) {
           android.view.MotionEvent.ACTION_DOWN -> { downX = ev.rawX; downY = ev.rawY; dragging = false; longPressed = false; false }
           android.view.MotionEvent.ACTION_MOVE -> {
@@ -1265,6 +1267,16 @@ ${ref.take(12000)}"""
             }
           }
           else -> false
+        }
+      }
+      bubble.setOnLongClickListener(longPress)
+      bubble.setOnTouchListener(touch)
+      // Also attach to text child so taps on text still trigger gestures/long-press.
+      if (bubble is LinearLayout) {
+        for (i in 0 until bubble.childCount) {
+          val child = bubble.getChildAt(i)
+          child.setOnLongClickListener(longPress)
+          child.setOnTouchListener(touch)
         }
       }
     }
