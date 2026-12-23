@@ -1172,6 +1172,10 @@ ${ref.take(12000)}"""
     fun attachGestures(row: View, bubble: View) {
       var downX = 0f; var downY = 0f; var dragging = false; var longPressed = false
       val slop = dp(18).toFloat(); val trigger = dp(72).toFloat()
+      val replyIcon = tv("↩", 16f, ACC2).apply { alpha = 0f; visibility = View.GONE }
+      if (row is LinearLayout) {
+        try { row.addView(replyIcon, 0, LinearLayout.LayoutParams(dp(28), -2).apply { gravity = Gravity.CENTER_VERTICAL; marginEnd = dp(4) }) } catch (_: Exception) {}
+      }
       bubble.setOnLongClickListener { longPressed = true; try { bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) } catch (_: Exception) {}; showMessageActions(m); true }
       bubble.setOnTouchListener { _, ev ->
         when (ev.actionMasked) {
@@ -1185,6 +1189,8 @@ ${ref.take(12000)}"""
             if (dragging) {
               val tx = dx.coerceIn(0f, trigger + dp(24).toFloat())
               bubble.translationX = tx
+              replyIcon.visibility = View.VISIBLE
+              replyIcon.alpha = (tx / trigger).coerceIn(0f, 1f)
               true
             } else false
           }
@@ -1196,10 +1202,13 @@ ${ref.take(12000)}"""
                 setReplyTarget(m)
               }
               bubble.animate().translationX(0f).setDuration(120).start()
+              replyIcon.animate().alpha(0f).setDuration(120).withEndAction { replyIcon.visibility = View.GONE }.start()
               dragging = false
               true
             } else {
               bubble.translationX = 0f
+              replyIcon.alpha = 0f
+              replyIcon.visibility = View.GONE
               false
             }
           }
