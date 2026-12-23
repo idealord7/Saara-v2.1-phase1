@@ -469,6 +469,53 @@ class MainActivity : AppCompatActivity() {
     try { startActivity(Intent(this, AboutActivity::class.java)) } catch (_: Exception) { toast("About unavailable") }
   }
 
+  private fun featureDestination(title: String): String? = when (title) {
+    "Live voice conversation", "Wake word + always-ready mode", "Speak-while-listening", "Voice language control" -> "cat:Voice & Wake"
+    "Resume last task", "Task queue/checkpoint/resume", "Task graph state" -> "cat:Task Graph & Audit"
+    "Floating bubble controls", "Edge dock behavior", "Bubble status emojis" -> "cat:Screen & Automation"
+    "Incoming call voice control" -> "cat:Voice & Wake"
+    "Screen understanding", "Fast UI actions", "Game-grade gestures", "Smart form autofill", "Clipboard read/write", "OCR / ScreenAsk", "Screen QR/Barcode scan", "Overlay labels on/off", "System controls", "Unified hit-map", "Live numbered markers" -> "cat:Screen & Automation"
+    "Dual Brain (A/B)", "Model routing/fallback", "Best-effort execution", "Context-to-action routing", "Capability self-awareness" -> "cat:AI & Models"
+    "Web assist", "Auto research/compare" -> "screen:background_search"
+    "Guide learning", "Skill/Playbook store (no-code)" -> "tab:1"
+    "Structured export / table inspect" -> "cat:Memory & Data"
+    "Background Search" -> "screen:background_search"
+    "Connection manager", "Google Sheets connector", "Background connector framework" -> "cat:Connections"
+    "Daily briefing" -> "cat:Memory & Data"
+    "Tasks & reminders", "Call notes + follow-up" -> "tab:2"
+    "Memory" -> "cat:Memory & Data"
+    "Camera Vision", "Guidance hints", "Screen share" -> "screen:camera_vision"
+    "Notification auto-reply", "Automation rules", "Calls/SMS/app actions" -> "cat:Auto-Reply & Rules"
+    "Action audit log", "Export/Copy/Clear audit", "Per-app UI rules", "Per-app UI telemetry" -> "cat:App UI Rules"
+    "Payment/sensitive gate", "Secret protection", "Secure screen handling", "Redacted logs" -> "cat:App UI Rules"
+    "Device handoff (foundation)", "More coming" -> "cat:Memory & Data"
+    "100% accuracy capture rule" -> "cat:Screen & Automation"
+    "Voice language control" -> "cat:Voice & Wake"
+    else -> "cat:All"
+  }
+
+  private fun featureStatusText(title: String): String = when (title) {
+    "Connection manager" -> if (ConnectorRegistry.get("google_sheets")?.isConfigured(this) == true) "Status: Google Sheets configured" else "Status: not configured"
+    "Google Sheets connector" -> if (ConnectorRegistry.get("google_sheets")?.isConfigured(this) == true) "Status: configured" else "Status: not configured"
+    "Background Search" -> "Status: ready (headless)"
+    "Screen QR/Barcode scan" -> if (Prefs.on(this, "f_qr_scan", false)) "Status: enabled" else "Status: off (open to enable)"
+    "Overlay labels on/off" -> if (Prefs.on(this, "f_overlay_labels", true)) "Status: on" else "Status: off"
+    "Live numbered markers" -> if (Prefs.on(this, "f_marker_overlay", false)) "Status: on" else "Status: off"
+    "Incoming call voice control" -> if (Prefs.on(this, "f_call_voice_control", true)) "Status: on" else "Status: off"
+    "Payment/sensitive gate" -> if (Prefs.on(this, "f_allow_payment_sensitive", false)) "Status: enabled (gated)" else "Status: off (safe default)"
+    else -> "Status: available"
+  }
+
+  private fun openFeatureDestination(dest: String) {
+    when {
+      dest == "screen:background_search" -> openBackgroundSearchScreen()
+      dest == "screen:camera_vision" -> { try { startActivity(Intent(this, CameraVisionActivity::class.java)) } catch (_: Exception) { openSettingsCategory("Screen & Automation") } }
+      dest.startsWith("cat:") -> openSettingsCategory(dest.removePrefix("cat:"))
+      dest.startsWith("tab:") -> { val idx = dest.removePrefix("tab:").toIntOrNull() ?: 0; select(idx) }
+      else -> openSettingsCategory("All")
+    }
+  }
+
   private fun buildChat(): View {
     val box = LinearLayout(this); box.orientation = LinearLayout.VERTICAL; box.setBackgroundColor(BG)
     val fr = FrameLayout(this)
@@ -2049,20 +2096,13 @@ ${ref.take(12000)}"""
             val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
             row.addView(tv("• ${item.first}", 13f, TXT, true))
             row.addView(tv(item.second, 12f, SUB))
-            when (item.first) {
-              "Connection manager" -> {
-                val st = if (ConnectorRegistry.get("google_sheets")?.isConfigured(this) == true) "Status: Google Sheets configured" else "Status: not configured (tap to open)"
-                row.addView(tv(st, 11f, if (st.contains("configured") && !st.contains("not")) GOOD else WARN))
-                row.addView(tv("Tap to open →", 11f, ACC2))
-                row.isClickable = true; row.isFocusable = true
-                row.setOnClickListener { openSettingsCategory("Connections") }
-              }
-              "Background Search" -> {
-                row.addView(tv("Status: ready (headless)", 11f, GOOD))
-                row.addView(tv("Tap to open →", 11f, ACC2))
-                row.isClickable = true; row.isFocusable = true
-                row.setOnClickListener { openBackgroundSearchScreen() }
-              }
+            val dest = featureDestination(item.first)
+            if (dest != null) {
+              val status = featureStatusText(item.first)
+              row.addView(tv(status, 11f, if (status.startsWith("Status: ready") || status.contains("configured") && !status.contains("not configured")) GOOD else ACC2))
+              row.addView(tv("Tap to open →", 11f, ACC2))
+              row.isClickable = true; row.isFocusable = true
+              row.setOnClickListener { openFeatureDestination(dest) }
             }
             body.addView(row)
           }
