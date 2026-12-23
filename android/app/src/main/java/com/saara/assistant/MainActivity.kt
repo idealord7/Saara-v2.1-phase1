@@ -1059,8 +1059,8 @@ ${ref.take(12000)}"""
               .setPositiveButton("Save") { _, _ ->
                 val txt = input.text?.toString()?.trim().orEmpty().ifBlank { body.take(500) }
                 val cat = when { txt.contains("#work") -> "work"; txt.contains("#personal") -> "personal"; txt.contains("#pref") -> "preferences"; else -> "general" }
-                val ok = Db.get(this).factAdd(cat, txt.take(500), source = "chat_action")
-                toast(if (ok) "Saved to memory" else "Already in memory")
+                Db.get(this).factAdd(cat, txt.take(500), source = "chat_action")
+                toast("Saved to memory")
               }.setNegativeButton("Cancel", null).show()
           }
           "Web Search" -> {
