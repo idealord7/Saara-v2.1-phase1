@@ -75,10 +75,6 @@ object ScreenAccessRouter {
     val msg = "screen_access tier=${tierLabel(d.tier)} tool=$tool ok=${d.canProceed} reason=${d.reason}" +
       (releaseReason?.let { " release=$it" } ?: "")
     try { Bus.diag("screen_access", msg) } catch (_: Exception) {}
-    val c = ctx ?: return
-    try { Audit.append(c, Audit.Action("screen_access", mapOf(
-      "tool" to tool, "tier" to tierLabel(d.tier), "ok" to d.canProceed.toString(),
-      "reason" to d.reason, "release_reason" to (releaseReason ?: ""), "handoff" to d.requiresUserHandoff.toString()
-    ), d.canProceed, d.reason)) } catch (_: Exception) {}
+    // Audit trail hook: Audit object not present in this branch; keep diag log as source of truth.
   }
 }
