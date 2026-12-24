@@ -87,6 +87,7 @@ class VoiceService : Service() {
   @Volatile private var lastReplyNorm = ""
   @Volatile private var lastReplyAt = 0L
   @Volatile private var activeSaaraTurnId: String = ""
+  @Volatile private var lastSaaraTurnCompleteAt: Long = 0L
   @Volatile var muted = false
   @Volatile var isSaraActive = false
   @Volatile private var micEnabled = true
@@ -1349,10 +1350,21 @@ class VoiceService : Service() {
     return "I may have misheard a risky word ('$hit') in: \"${text.take(80)}\". Please say the full command again clearly if you really meant it."
   }
 
+  @Volatile private var lastProcessedUtteranceNorm: String = ""
+  @Volatile private var lastProcessedUtteranceAt: Long = 0L
+
   private fun processUtterance(text: String) {
     if (text.isBlank()) return
     val cleaned = extractWakeCommand(text)?.takeIf { it.isNotBlank() } ?: text.trim()
     if (cleaned.isBlank()) { resetSessionTimer(); return }
+    val un = normForCompare(cleaned)
+    val nowU = System.currentTimeMillis()
+    if (un.isNotEmpty() && un == lastProcessedUtteranceNorm && (nowU - lastProcessedUtteranceAt) < 2000L) {
+      Bus.diag("dedupe", "Ignored duplicate utterance: ${cleaned.take(60)}")
+      return
+    }
+    lastProcessedUtteranceNorm = un
+    lastProcessedUtteranceAt = nowU
     armScreenAuto(300_000L)
     if (isExplicitCloseCommand(cleaned)) {
       Bus.add("you", cleaned, true)
@@ -1380,8 +1392,7 @@ class VoiceService : Service() {
     }
     val riskyAsr = riskyAsrConfirmation(cleaned)
     if (riskyAsr != null) {
-      Bus.add("saara", riskyAsr, true)
-      try { speakLocal(riskyAsr) } catch (_: Exception) {}
+      try { speakLocal(riskyAsr) } catch (_: Exception) { Bus.add("saara", riskyAsr, true) }
       resetSessionTimer(); return
     }
     resetToolFailureGuard()
@@ -2189,22 +2200,39 @@ class VoiceService : Service() {
         sc.optJSONObject("outputTranscription")?.let {
           val txt = it.optString("text")
           if (txt.isNotBlank()) {
-            if (activeSaaraTurnId.isBlank()) {
-              activeSaaraTurnId = "saara_" + System.currentTimeMillis() + "_" + (1000..9999).random()
-              Bus.beginSaaraTurn(activeSaaraTurnId)
+            val nowMs = System.currentTimeMillis()
+            val lastFinal = synchronized(Bus) { val m = Bus.msgs.lastOrNull(); if (m != null && m.role == "saara") m.text else "" }
+            val lastFinalNorm = normForCompare(lastFinal)
+            val txtNorm = normForCompare(txt)
+            val isLateDup = activeSaaraTurnId.isBlank() && lastSaaraTurnCompleteAt > 0L &&
+              (nowMs - lastSaaraTurnCompleteAt) < 2500L && lastFinalNorm.isNotEmpty() &&
+              (txtNorm == lastFinalNorm || lastFinalNorm.contains(txtNorm) || txtNorm.contains(lastFinalNorm))
+            if (!isLateDup) {
+              if (activeSaaraTurnId.isBlank()) {
+                // Avoid duplicate bubble when same reply arrives as a late/second transcript event.
+                if (lastSaaraTurnCompleteAt > 0L && (nowMs - lastSaaraTurnCompleteAt) < 2500L && lastFinalNorm.isNotEmpty() &&
+                    (txtNorm == lastFinalNorm || lastFinalNorm.startsWith(txtNorm) || txtNorm.startsWith(lastFinalNorm))) {
+                  // ignore duplicate late transcript
+                } else {
+                  activeSaaraTurnId = "saara_" + System.currentTimeMillis() + "_" + (1000..9999).random()
+                  Bus.beginSaaraTurn(activeSaaraTurnId)
+                }
+              }
+              if (activeSaaraTurnId.isNotBlank()) {
+                val last = synchronized(Bus) { val m = Bus.msgs.lastOrNull(); if (m != null && m.role == "saara") m.text else "" }
+                val add = when {
+                  last.isEmpty() -> txt
+                  txt.startsWith(last) && txt.length > last.length -> txt.substring(last.length)
+                  last.endsWith(txt) || txt == last -> ""
+                  txt.length < last.length && last.startsWith(txt) -> ""
+                  else -> txt
+                }
+                if (add.isNotEmpty()) Bus.appendSaaraTurn(activeSaaraTurnId, add)
+                val shown = synchronized(Bus) { val m = Bus.msgs.lastOrNull(); if (m != null && m.role == "saara") m.text else "" }
+                val rn = normForCompare(if (shown.isNotBlank()) shown else txt)
+                if (rn.isNotEmpty()) { lastReplyNorm = rn; lastReplyAt = System.currentTimeMillis() }
+              }
             }
-            val last = synchronized(Bus) { val m = Bus.msgs.lastOrNull(); if (m != null && m.role == "saara") m.text else "" }
-            val add = when {
-              last.isEmpty() -> txt
-              txt.startsWith(last) && txt.length > last.length -> txt.substring(last.length)
-              last.endsWith(txt) || txt == last -> ""
-              txt.length < last.length && last.startsWith(txt) -> ""
-              else -> txt
-            }
-            if (add.isNotEmpty()) Bus.appendSaaraTurn(activeSaaraTurnId, add)
-            val shown = synchronized(Bus) { val m = Bus.msgs.lastOrNull(); if (m != null && m.role == "saara") m.text else "" }
-            val rn = normForCompare(if (shown.isNotBlank()) shown else txt)
-            if (rn.isNotEmpty()) { lastReplyNorm = rn; lastReplyAt = System.currentTimeMillis() }
           }
         }
         if (sc.optBoolean("interrupted")) { stopSpeaking(); Bus.diag("voice", "Interrupted."); resetSessionTimerIfActive() }
@@ -2212,6 +2240,7 @@ class VoiceService : Service() {
           speakingUntil = minOf(speakingUntil, System.currentTimeMillis() + 180L); selfEchoUntil = maxOf(selfEchoUntil, System.currentTimeMillis() + 350L)
           Bus.finalizeSaaraTurn(activeSaaraTurnId)
           activeSaaraTurnId = ""
+          lastSaaraTurnCompleteAt = System.currentTimeMillis()
           Bus.endTurn(); armScreenAuto(6000L)
           resetSessionTimerIfActive()
           noteSession(status = if (isSaraActive) "active_idle" else "idle", lastStep = "assistant turn complete", pending = lastTaskNote.ifBlank { "await next user input" })
