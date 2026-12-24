@@ -1230,14 +1230,29 @@ ${ref.take(12000)}"""
       if (row is LinearLayout) {
         try { row.addView(replyIcon, 0, LinearLayout.LayoutParams(dp(28), -2).apply { gravity = Gravity.CENTER_VERTICAL; marginEnd = dp(4) }) } catch (_: Exception) {}
       }
-      val longPress = View.OnLongClickListener { longPressed = true; try { bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) } catch (_: Exception) {}; showMessageActions(m); true }
-      val touch = View.OnTouchListener { _, ev ->
+      fun cancelLongPressAll() {
+        try { bubble.cancelLongPress() } catch (_: Exception) {}
+        if (bubble is LinearLayout) {
+          for (i in 0 until bubble.childCount) try { bubble.getChildAt(i).cancelLongPress() } catch (_: Exception) {}
+        }
+      }
+      val longPress = View.OnLongClickListener {
+        if (dragging) return@OnLongClickListener false
+        longPressed = true
+        try { bubble.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) } catch (_: Exception) {}
+        showMessageActions(m)
+        true
+      }
+      val touch = View.OnTouchListener { v, ev ->
         when (ev.actionMasked) {
           android.view.MotionEvent.ACTION_DOWN -> { downX = ev.rawX; downY = ev.rawY; dragging = false; longPressed = false; false }
           android.view.MotionEvent.ACTION_MOVE -> {
             val dx = ev.rawX - downX; val dy = ev.rawY - downY
-            if (!dragging && kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) {
+            if (!dragging && dx > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) {
+              // Left-to-right swipe only: reference/reply. Never open popup.
               dragging = true
+              cancelLongPressAll()
+              v.isPressed = false
               if (bubble.parent?.parent is android.view.ViewGroup) (bubble.parent?.parent as android.view.ViewGroup).requestDisallowInterceptTouchEvent(true)
             }
             if (dragging) {
@@ -1251,13 +1266,14 @@ ${ref.take(12000)}"""
           android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
             val dx = ev.rawX - downX
             if (dragging) {
-              if (dx >= trigger) {
+              if (dx >= trigger && ev.actionMasked == android.view.MotionEvent.ACTION_UP) {
                 try { bubble.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP) } catch (_: Exception) {}
-                setReplyTarget(m)
+                setReplyTarget(m) // reply reference only
               }
               bubble.animate().translationX(0f).setDuration(120).start()
               replyIcon.animate().alpha(0f).setDuration(120).withEndAction { replyIcon.visibility = View.GONE }.start()
               dragging = false
+              cancelLongPressAll()
               true
             } else {
               bubble.translationX = 0f

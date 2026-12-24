@@ -327,10 +327,19 @@ object Tools {
             code == 0 || data == null -> "Screen QR/barcode scan unavailable: screen sharing/capture permission not active. Ask user to allow screen sharing once (Share screen), then run scan again. No background scanning started."
             else -> {
               val sec = try { SaaraAccessibility.instance?.sensitiveScreenBlockReason() } catch (_: Exception) { null }
-              if (sec != null) {
-                "Screen scan blocked: $sec"
+              val decision = ScreenAccessRouter.decideForRead(
+                explicitVisual = true, ocrOrQr = true,
+                tier1HasContent = false, tier1Actionable = false,
+                mediaprojectionActive = Bus.screenOn,
+                mediaprojectionPermAvailable = (code != 0 && data != null),
+                sensitiveBlocked = sec != null,
+                userDeniedRecently = false
+              )
+              ScreenAccessRouter.logDecision(c, "scan_screen_codes", decision)
+              if (!decision.canProceed) {
+                decision.handoffMessage ?: "Screen scan blocked: ${sec ?: decision.reason}"
               } else {
-                // If screen share is already active, use its latest frame to avoid creating/stopping
+                // Tier 2 on-demand: if screen share is already active, use its latest frame to avoid creating/stopping
                 // a second MediaProjection (which can drop WhatsApp/active share session).
                 val bytes = if (Bus.screenOn) {
                   try { VoiceService.instance?.latestScreenFrame() } catch (_: Exception) { null }
@@ -340,6 +349,7 @@ object Tools {
                     ScreenCapture.captureOnce(c, code, data)
                   } catch (_: Exception) { null } finally {
                     try { VoiceService.instance?.endOneShotScreenCapture() } catch (_: Exception) {}
+                    ScreenAccessRouter.logDecision(c, "scan_screen_codes", decision, releaseReason = "task_completed")
                   }
                 }
                 if (bytes == null || bytes.isEmpty()) {

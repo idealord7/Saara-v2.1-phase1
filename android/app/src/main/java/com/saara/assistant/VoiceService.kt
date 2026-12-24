@@ -477,6 +477,8 @@ class VoiceService : Service() {
         return
       }
       micEnabled = !micEnabled
+      micPausedByEdgeHide = false // manual toggle overrides edge-hide auto-pause
+      if (micEnabled) bubbleDockedMicPaused = false
       Prefs.plain(this).edit().putBoolean("mic_enabled", micEnabled).apply()
       if (micEnabled) {
         if (!micPowerLease) { Power.acquire(Power.Cap.MIC, "user_toggle"); micPowerLease = true }
@@ -751,27 +753,29 @@ class VoiceService : Service() {
     Bus.diag("power", "WS released ($reason)")
   }
 
-  // User-requested behavior: edge-docked bubble pauses mic; removing bubble turns Saara off.
+  // Edge hide: mic off. Unhide: mic on. Bubble removal: Saara off.
   @Volatile private var bubbleDockedMicPaused = false
+  @Volatile private var micPausedByEdgeHide = false
   private fun bubbleMicGateEnabled(): Boolean = bubbleDockedMicPaused
 
-  private fun bubbleAllowsMic(): Boolean = true // user requested: always listen when mic is ON
+  private fun bubbleAllowsMic(): Boolean = !bubbleDockedMicPaused
 
   fun onBubbleStateChanged(present: Boolean, docked: Boolean) {
     val visible = present && !docked
     if (visible) {
       bubbleDockedMicPaused = false
-      // Bubble unhidden/shown on screen: immediately unmute and start active listening.
-      if (running && Bus.assistantOn) {
+      // Bubble unhidden/shown on screen: restore mic if it was paused by edge hide.
+      if (running && Bus.assistantOn && micPausedByEdgeHide) {
+        micPausedByEdgeHide = false
         if (!has(Manifest.permission.RECORD_AUDIO)) {
           Bus.diag("mic", "Bubble shown, but microphone permission is missing.")
         } else if (!callActive && !enrolling) {
-          if (!micEnabled) {
-            micEnabled = true
-            Prefs.plain(this).edit().putBoolean("mic_enabled", true).apply()
-            Bus.diag("mic", "Bubble shown — microphone unmuted.")
-          }
-          // Start active capture/listening immediately when gates allow.
+          micEnabled = true
+          Prefs.plain(this).edit().putBoolean("mic_enabled", true).apply()
+          if (!micPowerLease) { Power.acquire(Power.Cap.MIC, "bubble_unhide"); micPowerLease = true }
+          if (!wakePowerLease) { Power.acquire(Power.Cap.WAKE, "bubble_unhide"); wakePowerLease = true }
+          ensureWsForTask("bubble_unhide")
+          Bus.diag("mic", "Bubble unhidden — microphone turned ON.")
           ensureCaptureStarted()
           if (isSaraActive) {
             if (ready) startSession() else Bus.setStatus("Listening")
@@ -781,23 +785,32 @@ class VoiceService : Service() {
           }
         }
       }
+      refreshNotif(); updateOverlay(); Bus.ping()
     } else if (present && docked) {
-      // Docked/hidden to edge: keep mic on per latest user request (always listen when mic ON).
-      bubbleDockedMicPaused = false
-      Bus.diag("bubble", "Bubble docked to edge — mic stays ON (always-listen).")
-      if (micEnabled) ensureCaptureStarted()
+      // Hidden to edge: mic OFF, screen sharing/task continues.
+      if (micEnabled && !callActive && !enrolling) {
+        micPausedByEdgeHide = true
+        micEnabled = false
+        Prefs.plain(this).edit().putBoolean("mic_enabled", false).apply()
+        pauseSession(announce = false)
+        stopCapture()
+        if (micPowerLease) { Power.release(Power.Cap.MIC); micPowerLease = false }
+        if (wakePowerLease) { Power.release(Power.Cap.WAKE); wakePowerLease = false }
+        Bus.setStatus("Mic off (bubble hidden)")
+        Bus.diag("mic", "Bubble hidden to edge — microphone turned OFF.")
+      } else {
+        micPausedByEdgeHide = micPausedByEdgeHide || micEnabled
+      }
+      bubbleDockedMicPaused = true
+      Bus.diag("screen", "Bubble hidden: screen sharing/task continues (mic off).")
+      refreshNotif(); updateOverlay(); Bus.ping()
     } else if (!present) {
       // Bubble removed from screen: Saara off.
       bubbleDockedMicPaused = false
+      micPausedByEdgeHide = false
       Bus.diag("bubble", "Bubble removed from screen — turning Saara off.")
       requestFullShutdownFromBubble()
       return
-    }
-
-    // Docking to edge / bubble visibility must NOT stop screen sharing.
-    // Screen share is stopped only on explicit stop or inactivity timeout.
-    if (present && docked) {
-      Bus.diag("screen", "Bubble docked: screen sharing/task continues (mic paused only).")
     } else if (!visible && Bus.screenOn) {
       Bus.diag("screen", "Bubble hidden/docked: screen sharing continues.")
     }
@@ -1947,6 +1960,13 @@ class VoiceService : Service() {
       lastScreenStopReason = reason
       fg()
       Bus.diag("screen", "Screen sharing stopped (reason=$reason).")
+      try {
+        if (ScreenAccessRouter.shouldReleaseProjection(reason)) {
+          ScreenAccessRouter.logDecision(this, "screen_share", ScreenAccessRouter.Decision(ScreenAccessRouter.Tier.TIER2_MEDIAPROJECTION_ONDEMAND, reason, true), releaseReason = reason)
+        } else {
+          ScreenAccessRouter.logDecision(this, "screen_share", ScreenAccessRouter.Decision(ScreenAccessRouter.Tier.TIER2_MEDIAPROJECTION_ONDEMAND, reason, true), releaseReason = reason)
+        }
+      } catch (_: Exception) {}
       if (say) {
         val msg = when (reason) {
           "projection_stop" -> "Screen sharing stopped (MediaProjection ended). Re-enable screen sharing to continue."
